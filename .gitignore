@@ -1,0 +1,20 @@
+# datasets
+Datasets/
+
+# build artifacts
+build/
+*.exe
+*.lib
+*.obj
+*.ilk
+*.pdb
+*.sln
+*.vcxproj
+*.vcxproj.filters
+
+#output
+output/
+results/
+
+#ref
+ref/

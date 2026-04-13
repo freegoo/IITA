@@ -1,0 +1,201 @@
+#include "iita/ktrees.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <unordered_set>
+
+#include "iita/logit.hpp"
+#include "iita/rng.hpp"
+
+namespace iita {
+namespace {
+
+std::uint64_t hash_path(const std::vector<int>& path) {
+    std::uint64_t h = 1469598103934665603ULL;
+    for (int x : path) {
+        h ^= static_cast<std::uint64_t>(x + 1);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+// Jaccard overlap between two link-index paths.
+// Uses a thread-local mark buffer (sized to total link count) so repeated
+// calls incur no allocation.  Links of `a` are marked, then we scan `b` to
+// count intersection; finally the marks on `a` are cleared (O(|a|) reset,
+// not O(|L|)).
+double jaccard_overlap(
+    const std::vector<int>& a,
+    const std::vector<int>& b,
+    std::vector<char>& mark) {
+    for (int x : a) {
+        mark[static_cast<std::size_t>(x)] = 1;
+    }
+    std::size_t intersection = 0;
+    for (int x : b) {
+        if (mark[static_cast<std::size_t>(x)]) {
+            ++intersection;
+        }
+    }
+    for (int x : a) {
+        mark[static_cast<std::size_t>(x)] = 0;
+    }
+    const std::size_t union_size = a.size() + b.size() - intersection;
+    return union_size == 0 ? 0.0
+                           : static_cast<double>(intersection) / static_cast<double>(union_size);
+}
+
+}  // namespace
+
+std::vector<ShortestPathTree> build_k_trees(
+    const Network& network,
+    int origin,
+    int max_k,
+    double theta,
+    std::mt19937_64& rng) {
+    // Legacy entry point (now only used by external callers / tests).  The
+    // hot ITA loop bypasses this and manages shared perturbed cost vectors
+    // once per iteration — see run_expected_loading_iteration in ita.cpp.
+    std::vector<double> base_costs;
+    base_costs.reserve(network.links.size());
+    for (const Link& link : network.links) {
+        base_costs.push_back(link.travel_time);
+    }
+
+    std::vector<ShortestPathTree> trees;
+    const int capped_k = std::max(1, std::min(max_k, 19));
+    trees.reserve(static_cast<std::size_t>(capped_k));
+    trees.push_back(build_shortest_path_tree(network, origin, base_costs));
+
+    const double sigma = 1.0 / std::max(theta, 1e-6);
+    for (int i = 1; i < capped_k; ++i) {
+        std::vector<double> perturbed = base_costs;
+        for (std::size_t j = 0; j < perturbed.size(); ++j) {
+            const double tt = base_costs[j];
+            if (tt <= 0.0) {
+                continue;
+            }
+            perturbed[j] = std::max(tt + sample_gumbel(rng, sigma * tt), 0.01 * tt);
+        }
+        trees.push_back(build_shortest_path_tree(network, origin, perturbed));
+    }
+    return trees;
+}
+
+PathSet build_path_set(
+    const Network& network,
+    int origin,
+    int destination,
+    const std::vector<ShortestPathTree>& trees,
+    const std::vector<double>& link_costs,
+    bool use_psl,
+    double overlap_threshold,
+    int target_path_count) {
+    PathSet paths;
+    std::unordered_set<std::uint64_t> seen;
+    const int capped_target = std::max(1, std::min(target_path_count, 19));
+
+    // Thread-local mark buffer for jaccard_overlap.  Resized once per thread
+    // to the network's link count; subsequent calls incur no allocation.
+    thread_local std::vector<char> overlap_mark;
+    if (overlap_mark.size() < network.links.size()) {
+        overlap_mark.assign(network.links.size(), 0);
+    }
+
+    for (const ShortestPathTree& tree : trees) {
+        std::vector<int> links = trace_path_links(network, origin, destination, tree.pred_link);
+        if (links.empty()) {
+            continue;
+        }
+        if (!seen.insert(hash_path(links)).second) {
+            continue;
+        }
+        PathAlternative alt;
+        alt.link_indices = std::move(links);
+        for (int link_index : alt.link_indices) {
+            alt.cost += link_costs[static_cast<std::size_t>(link_index)];
+        }
+        paths.push_back(std::move(alt));
+    }
+
+    std::sort(paths.begin(), paths.end(), [](const PathAlternative& a, const PathAlternative& b) {
+        return a.cost < b.cost;
+    });
+    if (paths.size() <= 1) {
+        return paths;
+    }
+
+    PathSet filtered;
+    filtered.reserve(static_cast<std::size_t>(capped_target));
+    const double base_cost = std::max(paths.front().cost, 1e-9);
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        if (static_cast<int>(filtered.size()) >= capped_target) {
+            break;
+        }
+        if (paths[i].cost > base_cost * 1.8 && !filtered.empty()) {
+            continue;
+        }
+        bool keep = true;
+        double worst_overlap = 0.0;
+        for (const auto& kept : filtered) {
+            worst_overlap = std::max(
+                worst_overlap,
+                jaccard_overlap(paths[i].link_indices, kept.link_indices, overlap_mark));
+            if (worst_overlap > overlap_threshold) {
+                keep = false;
+                break;
+            }
+        }
+        paths[i].overlap = worst_overlap;
+        if (keep) {
+            filtered.push_back(paths[i]);
+        }
+    }
+    if (filtered.empty()) {
+        filtered.push_back(paths.front());
+    }
+
+    if (use_psl && filtered.size() > 1) {
+        // Avoid the vector-of-vectors copy: compute_path_size_factors just
+        // needs the link sequences and costs.  We build small view-vectors.
+        std::vector<std::vector<int>> path_links;
+        std::vector<double> costs;
+        path_links.reserve(filtered.size());
+        costs.reserve(filtered.size());
+        for (const auto& alt : filtered) {
+            path_links.push_back(alt.link_indices);
+            costs.push_back(alt.cost);
+        }
+        const auto ps = compute_path_size_factors(path_links, costs, link_costs);
+        for (std::size_t i = 0; i < filtered.size(); ++i) {
+            filtered[i].utility = -filtered[i].cost + std::log(std::max(ps[i], 1e-10));
+        }
+    } else {
+        for (auto& alt : filtered) {
+            alt.utility = -alt.cost;
+        }
+    }
+    return filtered;
+}
+
+PathSet build_path_set(
+    const Network& network,
+    int origin,
+    int destination,
+    const std::vector<ShortestPathTree>& trees,
+    bool use_psl,
+    double overlap_threshold,
+    int target_path_count) {
+    // Legacy entry point: rebuilds link_costs internally.  Hot loop should
+    // prefer the overload above and reuse a shared link_costs vector.
+    std::vector<double> link_costs;
+    link_costs.reserve(network.links.size());
+    for (const Link& link : network.links) {
+        link_costs.push_back(link.travel_time);
+    }
+    return build_path_set(
+        network, origin, destination, trees, link_costs,
+        use_psl, overlap_threshold, target_path_count);
+}
+
+}  // namespace iita

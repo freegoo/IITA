@@ -1,0 +1,26 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(g++ -std=c++17 -Wall -Wextra -Iinclude -c src/shortest_path.cpp src/ktrees.cpp src/rng.cpp src/ita.cpp src/logit.cpp -o /dev/null)",
+      "Bash(g++ -std=c++17 -Wall -Wextra -O2 -Iinclude -c src/shortest_path.cpp -o build/obj/shortest_path.o)",
+      "Bash(g++ -std=c++17 -Wall -Wextra -O2 -Iinclude -c src/ktrees.cpp -o build/obj/ktrees.o)",
+      "Bash(g++ -std=c++17 -Wall -Wextra -O2 -Iinclude -c src/rng.cpp -o build/obj/rng.o)",
+      "Bash(g++ -std=c++17 -Wall -Wextra -O2 -Iinclude -c src/ita.cpp -o build/obj/ita.o)",
+      "Bash(g++ -std=c++17 -Wall -Wextra -O2 -Iinclude -c src/logit.cpp -o build/obj/logit.o)",
+      "Bash(g++ -std=c++17 -Wall -Wextra -O2 -Iinclude -c src/network.cpp -o build/obj/network.o)",
+      "Bash(g++ -std=c++17 -Wall -Wextra -O2 -Iinclude -c src/tntp.cpp -o build/obj/tntp.o)",
+      "Bash(g++ -std=c++17 -Wall -Wextra -O2 -Iinclude -c src/csv.cpp -o build/obj/csv.o)",
+      "Bash(g++ -std=c++17 -Wall -Wextra -O2 -Iinclude -c src/demand.cpp -o build/obj/demand.o)",
+      "Bash(g++ -std=c++17 -Wall -Wextra -O2 -Iinclude -c src/evaluation.cpp -o build/obj/evaluation.o)",
+      "Bash(g++ -std=c++17 -Wall -Wextra -O2 -Iinclude -Itests -c tests/test_main.cpp -o build/obj/test_main.o)",
+      "Bash(g++ -std=c++17 -Wall -Wextra -O2 -Iinclude -Itests -c tests/test_tntp.cpp -o build/obj/test_tntp.o)",
+      "Bash(g++ -std=c++17 -Wall -Wextra -O2 -Iinclude -Itests -c tests/test_demand.cpp -o build/obj/test_demand.o)",
+      "Bash(g++ -std=c++17 -Wall -Wextra -O2 -Iinclude -Itests -c tests/test_logit.cpp -o build/obj/test_logit.o)",
+      "Bash(g++ -std=c++17 -Wall -Wextra -O2 -Iinclude -Itests -c tests/test_dijkstra.cpp -o build/obj/test_dijkstra.o)",
+      "Bash(build/iita_tests_new.exe)",
+      "Bash(g++ -std=c++17 -O2 -Iinclude -c src/shortest_path.cpp -o build/obj/shortest_path.o)",
+      "Bash(g++ -std=c++17 -O2 build/obj/shortest_path.o build/obj/network.o build/obj/tntp.o build/obj/csv.o build/obj/demand.o build/obj/ktrees.o build/obj/logit.o build/obj/rng.o build/obj/ita.o build/obj/evaluation.o build/obj/integerize_only.o -o build/integerize_only_new.exe)",
+      "Bash(build/integerize_only_new.exe --help)"
+    ]
+  }
+}
