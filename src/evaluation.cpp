@@ -123,7 +123,7 @@ void write_assignment_outputs(
         metrics << "  \"max_k_paths\": " << options.max_k_paths << ",\n";
         metrics << "  \"theta\": " << options.theta << ",\n";
         metrics << "  \"max_iters\": " << options.max_iters << ",\n";
-        metrics << "  \"flow_gap\": " << options.flow_gap << ",\n";
+        metrics << "  \"vht_gap\": " << options.vht_gap << ",\n";
         metrics << "  \"load_seconds\": " << timing.load_seconds << ",\n";
         metrics << "  \"integerize_seconds\": " << timing.integerize_seconds << ",\n";
         metrics << "  \"assignment_seconds\": " << timing.assignment_seconds << ",\n";
@@ -148,7 +148,7 @@ void write_assignment_outputs(
         report << "- Max K: `" << options.max_k_paths << "`\n";
         report << "- Theta: `" << options.theta << "`\n";
         report << "- Max iters: `" << options.max_iters << "`\n";
-        report << "- Flow gap: `" << options.flow_gap << "`\n";
+        report << "- VHT gap: `" << options.vht_gap << "`\n";
         report << "- Integerized demand: `" << demand_stats.total_output << "`\n";
         report << "- Final assigned vehicles: `" << result.total_assigned_vehicles << "`\n";
         report << "- Load time (s): `" << timing.load_seconds << "`\n";
@@ -180,6 +180,15 @@ void write_assignment_outputs(
         paths << "origin,destination,path_index,flow,probability,cost,num_links,path\n";
         for (const auto& row : result.path_records) {
             paths << row << '\n';
+        }
+    }
+
+    {
+        std::ofstream turns(out_dir + "/turn_movements.csv");
+        turns << "junction_node,from_node,to_node,volume\n";
+        for (const auto& turn : result.turn_movements) {
+            turns << turn.via_node << ',' << turn.from_node << ','
+                  << turn.to_node << ',' << turn.flow << '\n';
         }
     }
 }

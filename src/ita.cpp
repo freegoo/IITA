@@ -7,6 +7,7 @@
 #include <numeric>
 #include <random>
 #include <sstream>
+#include <unordered_map>
 #include <vector>
 
 #if defined(IITA_HAS_OPENMP)
@@ -22,6 +23,22 @@ namespace {
 struct OdChoiceData {
     PathSet path_set;
     std::vector<double> probs;
+};
+
+struct TurnKey {
+    int in_link_index = -1;
+    int out_link_index = -1;
+
+    bool operator==(const TurnKey& other) const {
+        return in_link_index == other.in_link_index && out_link_index == other.out_link_index;
+    }
+};
+
+struct TurnKeyHash {
+    std::size_t operator()(const TurnKey& key) const {
+        return (static_cast<std::size_t>(static_cast<unsigned int>(key.in_link_index)) << 32U) ^
+               static_cast<unsigned int>(key.out_link_index);
+    }
 };
 
 int decide_target_path_count(std::int64_t demand) {
@@ -244,6 +261,7 @@ AssignmentResult run_final_integer_loading(
     {
         std::vector<double> local_flows(n_links, 0.0);
         std::vector<std::string> local_records;
+        std::unordered_map<TurnKey, std::int64_t, TurnKeyHash> local_turns;
         const int tid =
             #if defined(IITA_HAS_OPENMP)
             omp_get_thread_num();
@@ -306,10 +324,17 @@ AssignmentResult run_final_integer_loading(
                     for (int link_index : choice.path_set[p].link_indices) {
                         local_flows[static_cast<std::size_t>(link_index)] += c_d;
                     }
+                    const auto& path_links = choice.path_set[p].link_indices;
+                    for (std::size_t idx = 1; idx < path_links.size(); ++idx) {
+                        local_turns[{path_links[idx - 1], path_links[idx]}] += c;
+                    }
                 }
 
                 if (options.capture_paths) {
                     for (std::size_t p = 0; p < choice.path_set.size(); ++p) {
+                        if (choice.path_set[p].assigned_flow <= 0) {
+                            continue;
+                        }
                         std::ostringstream oss;
                         oss << origin << ',' << destination << ',' << p << ','
                             << choice.path_set[p].assigned_flow << ',' << choice.path_set[p].probability << ','
@@ -332,8 +357,43 @@ AssignmentResult run_final_integer_loading(
                 final_flows[i] += local_flows[i];
             }
             result.path_records.insert(result.path_records.end(), local_records.begin(), local_records.end());
+            for (const auto& [key, flow] : local_turns) {
+                const Link& in_link = network.links[static_cast<std::size_t>(key.in_link_index)];
+                const Link& out_link = network.links[static_cast<std::size_t>(key.out_link_index)];
+                bool merged = false;
+                for (auto& record : result.turn_movements) {
+                    if (record.in_link_id == in_link.id && record.out_link_id == out_link.id) {
+                        record.flow += flow;
+                        merged = true;
+                        break;
+                    }
+                }
+                if (!merged) {
+                    result.turn_movements.push_back({
+                        in_link.tail,
+                        in_link.head,
+                        out_link.head,
+                        in_link.id,
+                        out_link.id,
+                        flow
+                    });
+                }
+            }
         }
     }
+
+    std::sort(
+        result.turn_movements.begin(),
+        result.turn_movements.end(),
+        [](const AssignmentResult::TurnMovementRecord& a, const AssignmentResult::TurnMovementRecord& b) {
+            if (a.via_node != b.via_node) {
+                return a.via_node < b.via_node;
+            }
+            if (a.from_node != b.from_node) {
+                return a.from_node < b.from_node;
+            }
+            return a.to_node < b.to_node;
+        });
 
     result.link_flows = final_flows;
     for (std::size_t i = 0; i < n_links; ++i) {
@@ -382,14 +442,12 @@ AssignmentResult run_integer_assignment(
         const double tstt = network.total_system_travel_time();
         result.iterations.push_back({iter + 1, flow_l1, flow_linf, tstt});
 
-        const double rel_flow_gap =
-            flow_l1 / std::max<double>(1.0, static_cast<double>(total_demand));
-        const double rel_tstt_gap =
+        const double vht_gap =
             iter == 0 ? std::numeric_limits<double>::infinity()
                       : std::abs(tstt - prev_tstt) / std::max(1.0, std::abs(prev_tstt));
         prev_tstt = tstt;
 
-        if (iter > 0 && rel_flow_gap < options.flow_gap && rel_tstt_gap < options.flow_gap * 10.0) {
+        if (iter > 0 && vht_gap < options.vht_gap) {
             break;
         }
     }
@@ -404,6 +462,7 @@ AssignmentResult run_integer_assignment(
         std::chrono::duration<double>(Clock::now() - final_start).count();
     result.link_flows = std::move(final_result.link_flows);
     result.path_records = std::move(final_result.path_records);
+    result.turn_movements = std::move(final_result.turn_movements);
     result.total_assigned_vehicles = total_demand;
     result.assignment_total_seconds =
         result.expected_loading_seconds + result.final_integer_loading_seconds;

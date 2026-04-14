@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(iita VERSION 0.9.0 LANGUAGES CXX RC)
+project(iita VERSION 0.1.0 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -7,8 +7,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(IITA_ENABLE_OPENMP "Enable OpenMP parallelism" ON)
 
-set(IITA_VERSION_STRING "iita 0.9a")
-set(IITA_FILE_VERSION "0.9.0.0")
+set(IITA_VERSION_STRING "ITA 0.1c")
+set(IITA_FILE_VERSION "0.1.0.0")
 
 add_library(iita_core
     src/network.cpp

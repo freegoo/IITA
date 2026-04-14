@@ -56,8 +56,9 @@ int main(int argc, char** argv) {
         options.max_k_paths = std::stoi(arg_value(argc, argv, "--max-k", "19"));
         options.theta = std::stod(arg_value(argc, argv, "--theta", "0.5"));
         options.adaptive_theta = has_flag(argc, argv, "--adaptive-theta");
-        options.max_iters = std::stoi(arg_value(argc, argv, "--max-iters", "20"));
-        options.flow_gap = std::stod(arg_value(argc, argv, "--flow-gap", "1e-4"));
+        options.max_iters = std::stoi(arg_value(argc, argv, "--max-iters", "200"));
+        options.vht_gap = std::stod(
+            arg_value(argc, argv, "--vht-gap", arg_value(argc, argv, "--flow-gap", "1e-6")));
         options.seed = seed;
         options.capture_paths = has_flag(argc, argv, "--capture-paths");
 

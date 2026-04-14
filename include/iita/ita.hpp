@@ -23,17 +23,27 @@ struct AssignmentOptions {
     bool adaptive_theta = true;
     bool use_psl = true;
     double overlap_threshold = 0.95;
-    int max_iters = 20;
-    double flow_gap = 1e-4;
+    int max_iters = 200;
+    double vht_gap = 1e-6;
     std::uint64_t seed = 42;
     bool capture_paths = true;
 };
 
 struct AssignmentResult {
+    struct TurnMovementRecord {
+        int from_node = 0;
+        int via_node = 0;
+        int to_node = 0;
+        int in_link_id = -1;
+        int out_link_id = -1;
+        std::int64_t flow = 0;
+    };
+
     std::vector<double> link_flows;
     std::vector<double> relaxed_link_flows;
     std::vector<IterationSummary> iterations;
     std::vector<std::string> path_records;
+    std::vector<TurnMovementRecord> turn_movements;
     std::int64_t total_assigned_vehicles = 0;
     double expected_loading_seconds = 0.0;
     double final_integer_loading_seconds = 0.0;

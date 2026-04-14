@@ -25,7 +25,7 @@ TEST_CASE(test_integer_assignment_conserves_total_vehicles) {
     options.max_k_paths = 2;
     options.theta = 0.5;
     options.max_iters = 3;
-    options.flow_gap = 1e-6;
+    options.vht_gap = 1e-6;
     options.capture_paths = false;
 
     const auto result = iita::run_integer_assignment(network, int_od, options);
