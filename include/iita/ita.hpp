@@ -20,6 +20,12 @@ struct IterationSummary {
 struct AssignmentOptions {
     int max_k_paths = 19;
     double theta = 0.5;
+    // When true, theta is computed from the network's OD shortest-path cost
+    // distribution before the first iteration and overwrites the value above.
+    // The chosen formula sets sigma so that the mean Gumbel path perturbation
+    // equals one standard deviation of sampled OD costs — network-scale-aware.
+    bool auto_theta = false;
+    int auto_theta_n_sample = 50;  // origins to sample for the estimate
     bool adaptive_theta = true;
     bool use_psl = true;
     double overlap_threshold = 0.95;
@@ -45,10 +51,22 @@ struct AssignmentResult {
     std::vector<std::string> path_records;
     std::vector<TurnMovementRecord> turn_movements;
     std::int64_t total_assigned_vehicles = 0;
+    // Theta actually used during assignment (equals options.theta unless
+    // options.auto_theta was true, in which case it is the computed value).
+    double resolved_theta = 0.0;
     double expected_loading_seconds = 0.0;
     double final_integer_loading_seconds = 0.0;
     double assignment_total_seconds = 0.0;
 };
+
+// Compute a network-scale-aware theta by sampling OD shortest-path costs.
+// Samples min(network.num_zones, n_sample) evenly-spaced origins, runs
+// unperturbed Dijkstra from each, and returns:
+//   theta = 0.5772 * median_OD_cost / std_OD_cost
+// so that the mean Gumbel path perturbation equals one std dev of OD costs.
+// Result is clamped to [0.1, 20.0].  Called automatically when
+// AssignmentOptions::auto_theta is true.
+double compute_auto_theta(const Network& network, int n_sample = 50);
 
 AssignmentResult run_integer_assignment(
     Network& network,

@@ -54,7 +54,17 @@ int main(int argc, char** argv) {
 
         iita::AssignmentOptions options;
         options.max_k_paths = std::stoi(arg_value(argc, argv, "--max-k", "19"));
-        options.theta = std::stod(arg_value(argc, argv, "--theta", "0.5"));
+        {
+            const std::string theta_str = arg_value(argc, argv, "--theta", "0.5");
+            if (theta_str == "auto") {
+                options.auto_theta = true;
+                // options.theta will be overwritten inside run_integer_assignment;
+                // keep the default 0.5 as a fallback for display before assignment.
+            } else {
+                options.theta = std::stod(theta_str);
+            }
+        }
+        options.auto_theta_n_sample = std::stoi(arg_value(argc, argv, "--theta-sample", "50"));
         options.adaptive_theta = has_flag(argc, argv, "--adaptive-theta");
         options.max_iters = std::stoi(arg_value(argc, argv, "--max-iters", "200"));
         options.vht_gap = std::stod(
@@ -84,8 +94,14 @@ int main(int argc, char** argv) {
 
         std::cout << "Completed assignment.\n";
         std::cout << "Links: " << network.links.size() << "\n";
+        std::cout << "Zones: " << network.num_zones << "\n";
         std::cout << "Assigned vehicles: " << result.total_assigned_vehicles << "\n";
         std::cout << "Iterations: " << result.iterations.size() << "\n";
+        if (options.auto_theta) {
+            std::cout << "Theta (auto): " << result.resolved_theta << "\n";
+        } else {
+            std::cout << "Theta: " << options.theta << "\n";
+        }
         std::cout << "SUE RMSE: " << sue_metrics.rmse << "\n";
         std::cout << "UE RMSE: " << ue_metrics.rmse << "\n";
         std::cout << "Program seconds: " << total_seconds << "\n";

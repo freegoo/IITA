@@ -7,7 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(IITA_ENABLE_OPENMP "Enable OpenMP parallelism" ON)
 
-set(IITA_VERSION_STRING "ITA 0.1c")
+set(IITA_VERSION_STRING "ITA 0.9e")
 set(IITA_FILE_VERSION "0.1.0.0")
 
 add_library(iita_core

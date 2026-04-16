@@ -157,6 +157,7 @@ OdChoiceData build_od_choice_data(
 std::vector<double> run_expected_loading_iteration(
     const Network& network,
     const std::vector<std::vector<std::int64_t>>& int_od,
+    const std::vector<std::vector<int>>& od_nonzero,
     const AssignmentOptions& options,
     int iter_idx) {
     const std::size_t n_links = network.links.size();
@@ -182,18 +183,11 @@ std::vector<double> run_expected_loading_iteration(
         #pragma omp for schedule(dynamic)
         #endif
         for (int origin = 1; origin <= network.num_zones; ++origin) {
-            if (origin >= static_cast<int>(int_od.size())) {
+            if (origin >= static_cast<int>(od_nonzero.size())) {
                 continue;
             }
-
-            bool has_demand = false;
-            for (std::size_t dest = 1; dest < int_od[origin].size(); ++dest) {
-                if (int_od[origin][dest] > 0) {
-                    has_demand = true;
-                    break;
-                }
-            }
-            if (!has_demand) {
+            const std::vector<int>& dests = od_nonzero[origin];
+            if (dests.empty()) {
                 continue;
             }
 
@@ -203,12 +197,8 @@ std::vector<double> run_expected_loading_iteration(
                 build_shortest_path_tree(network, origin, shared_costs_k[k], trees[k]);
             }
 
-            for (int destination = 1; destination <= network.num_zones; ++destination) {
-                const std::int64_t demand =
-                    destination < static_cast<int>(int_od[origin].size()) ? int_od[origin][destination] : 0;
-                if (demand <= 0 || destination == origin) {
-                    continue;
-                }
+            for (int destination : dests) {
+                const std::int64_t demand = int_od[origin][destination];
 
                 const auto choice = build_od_choice_data(
                     network, origin, destination, demand, trees, link_costs, options);
@@ -242,6 +232,7 @@ std::vector<double> run_expected_loading_iteration(
 AssignmentResult run_final_integer_loading(
     Network& network,
     const std::vector<std::vector<std::int64_t>>& int_od,
+    const std::vector<std::vector<int>>& od_nonzero,
     const AssignmentOptions& options) {
     AssignmentResult result;
     const std::size_t n_links = network.links.size();
@@ -254,6 +245,11 @@ AssignmentResult run_final_integer_loading(
         build_shared_link_costs(network, k_total, options.theta,
                                 options.seed ^ 0x9E3779B97F4A7C15ULL, 0);
     const std::vector<double>& link_costs = shared_costs_k[0];
+
+    // Turn-movement index: maps TurnKey → index into result.turn_movements.
+    // Kept outside the parallel region and updated under the critical lock.
+    // O(1) lookup replaces the former O(n) linear scan of result.turn_movements.
+    std::unordered_map<TurnKey, std::size_t, TurnKeyHash> turn_index;
 
     #if defined(IITA_HAS_OPENMP)
     #pragma omp parallel
@@ -279,18 +275,11 @@ AssignmentResult run_final_integer_loading(
         #pragma omp for schedule(dynamic)
         #endif
         for (int origin = 1; origin <= network.num_zones; ++origin) {
-            if (origin >= static_cast<int>(int_od.size())) {
+            if (origin >= static_cast<int>(od_nonzero.size())) {
                 continue;
             }
-
-            bool has_demand = false;
-            for (std::size_t dest = 1; dest < int_od[origin].size(); ++dest) {
-                if (int_od[origin][dest] > 0) {
-                    has_demand = true;
-                    break;
-                }
-            }
-            if (!has_demand) {
+            const std::vector<int>& dests = od_nonzero[origin];
+            if (dests.empty()) {
                 continue;
             }
 
@@ -298,12 +287,8 @@ AssignmentResult run_final_integer_loading(
                 build_shortest_path_tree(network, origin, shared_costs_k[k], trees[k]);
             }
 
-            for (int destination = 1; destination <= network.num_zones; ++destination) {
-                const std::int64_t demand =
-                    destination < static_cast<int>(int_od[origin].size()) ? int_od[origin][destination] : 0;
-                if (demand <= 0 || destination == origin) {
-                    continue;
-                }
+            for (int destination : dests) {
+                const std::int64_t demand = int_od[origin][destination];
 
                 auto choice = build_od_choice_data(
                     network, origin, destination, demand, trees, link_costs, options);
@@ -357,18 +342,16 @@ AssignmentResult run_final_integer_loading(
                 final_flows[i] += local_flows[i];
             }
             result.path_records.insert(result.path_records.end(), local_records.begin(), local_records.end());
+            // O(1) turn merge via hash-map index instead of O(n) linear scan.
             for (const auto& [key, flow] : local_turns) {
-                const Link& in_link = network.links[static_cast<std::size_t>(key.in_link_index)];
-                const Link& out_link = network.links[static_cast<std::size_t>(key.out_link_index)];
-                bool merged = false;
-                for (auto& record : result.turn_movements) {
-                    if (record.in_link_id == in_link.id && record.out_link_id == out_link.id) {
-                        record.flow += flow;
-                        merged = true;
-                        break;
-                    }
-                }
-                if (!merged) {
+                auto it = turn_index.find(key);
+                if (it != turn_index.end()) {
+                    result.turn_movements[it->second].flow += flow;
+                } else {
+                    const Link& in_link  = network.links[static_cast<std::size_t>(key.in_link_index)];
+                    const Link& out_link = network.links[static_cast<std::size_t>(key.out_link_index)];
+                    const std::size_t idx = result.turn_movements.size();
+                    turn_index[key] = idx;
                     result.turn_movements.push_back({
                         in_link.tail,
                         in_link.head,
@@ -405,12 +388,105 @@ AssignmentResult run_final_integer_loading(
 
 }  // namespace
 
+double compute_auto_theta(const Network& network, int n_sample) {
+    const int num_zones = network.num_zones;
+    if (num_zones < 2) {
+        return 1.0;
+    }
+    const int n_actual = std::min(num_zones, std::max(1, n_sample));
+
+    // Build unperturbed link costs (free-flow travel times at startup).
+    std::vector<double> link_costs;
+    link_costs.reserve(network.links.size());
+    for (const Link& link : network.links) {
+        link_costs.push_back(link.travel_time);
+    }
+
+    // Evenly-spaced sample origins from [1, num_zones].
+    std::vector<int> sample_origins;
+    sample_origins.reserve(static_cast<std::size_t>(n_actual));
+    for (int i = 0; i < n_actual; ++i) {
+        const int origin = 1 + (n_actual == 1 ? 0 : (i * (num_zones - 1)) / (n_actual - 1));
+        sample_origins.push_back(origin);
+    }
+    sample_origins.erase(
+        std::unique(sample_origins.begin(), sample_origins.end()),
+        sample_origins.end());
+
+    // Collect all sampled OD shortest-path costs.
+    std::vector<double> od_costs;
+    od_costs.reserve(
+        static_cast<std::size_t>(sample_origins.size()) * static_cast<std::size_t>(num_zones));
+    ShortestPathTree tree;
+    const double inf = std::numeric_limits<double>::infinity();
+    for (int origin : sample_origins) {
+        build_shortest_path_tree(network, origin, link_costs, tree);
+        for (int dest = 1; dest <= num_zones; ++dest) {
+            if (dest == origin) {
+                continue;
+            }
+            const double cost =
+                static_cast<std::size_t>(dest) < tree.dist.size() ? tree.dist[static_cast<std::size_t>(dest)] : inf;
+            if (cost > 0.0 && cost < inf) {
+                od_costs.push_back(cost);
+            }
+        }
+    }
+
+    if (od_costs.size() < 2) {
+        return 1.0;
+    }
+
+    // Median OD cost.
+    std::sort(od_costs.begin(), od_costs.end());
+    const double median = od_costs[od_costs.size() / 2];
+
+    // Population std dev of OD costs.
+    const double sum = std::accumulate(od_costs.begin(), od_costs.end(), 0.0);
+    const double mean = sum / static_cast<double>(od_costs.size());
+    double var = 0.0;
+    for (const double c : od_costs) {
+        var += (c - mean) * (c - mean);
+    }
+    var /= static_cast<double>(od_costs.size());
+    const double std_dev = std::sqrt(std::max(var, 1e-9));
+
+    // theta = 0.5772 * median / std_dev
+    //
+    // Derivation: mean Gumbel perturbation on a path of cost T is
+    //   E[perturbation] = 0.5772 * sigma * T   (sigma = 1/theta)
+    // Setting E[perturbation at T=median] = std_dev gives a spread that
+    // is exactly calibrated to the network's OD-cost variability:
+    //   0.5772 * (1/theta) * median = std_dev
+    //   theta = 0.5772 * median / std_dev
+    //
+    // Effect on network scale:
+    //   - Small/compact networks (low std_dev relative to median, short OD
+    //     costs)  → higher theta → tighter Gumbel perturbation → paths
+    //     stay near optimal, fewer zero-UE-flow links picked up.
+    //   - Large/dispersed networks (high std_dev, many route alternatives)
+    //     → lower theta → more stochastic path diversity.
+    const double theta = 0.5772 * median / std_dev;
+    return std::max(0.1, std::min(theta, 20.0));
+}
+
 AssignmentResult run_integer_assignment(
     Network& network,
     const std::vector<std::vector<std::int64_t>>& int_od,
     const AssignmentOptions& options) {
     using Clock = std::chrono::steady_clock;
+
+    // Resolve auto-theta: compute a network-scale-aware theta from sampled OD
+    // costs if requested, then work from a local resolved copy so the caller's
+    // options struct is not modified.
+    AssignmentOptions resolved = options;
+    if (options.auto_theta) {
+        resolved.theta = compute_auto_theta(network, options.auto_theta_n_sample);
+    }
+
     AssignmentResult result;
+    result.resolved_theta = resolved.theta;
+
     const std::size_t n_links = network.links.size();
     std::vector<double> smoothed_flows(n_links, 0.0);
     network.reset_flows();
@@ -421,11 +497,22 @@ AssignmentResult run_integer_assignment(
         total_demand += std::accumulate(row.begin(), row.end(), std::int64_t{0});
     }
 
+    // Precompute non-zero OD destination lists once — avoids O(zones²)
+    // zero-scanning inside every iteration and every origin's inner loop.
+    std::vector<std::vector<int>> od_nonzero(int_od.size());
+    for (int o = 1; o < static_cast<int>(int_od.size()); ++o) {
+        for (int d = 1; d < static_cast<int>(int_od[o].size()); ++d) {
+            if (d != o && int_od[o][d] > 0) {
+                od_nonzero[o].push_back(d);
+            }
+        }
+    }
+
     double prev_tstt = 0.0;
     const auto expected_start = Clock::now();
-    for (int iter = 0; iter < options.max_iters; ++iter) {
+    for (int iter = 0; iter < resolved.max_iters; ++iter) {
         const std::vector<double> expected_flows =
-            run_expected_loading_iteration(network, int_od, options, iter);
+            run_expected_loading_iteration(network, int_od, od_nonzero, resolved, iter);
 
         const double alpha = 1.0 / static_cast<double>(iter + 1);
         double flow_l1 = 0.0;
@@ -447,7 +534,7 @@ AssignmentResult run_integer_assignment(
                       : std::abs(tstt - prev_tstt) / std::max(1.0, std::abs(prev_tstt));
         prev_tstt = tstt;
 
-        if (iter > 0 && vht_gap < options.vht_gap) {
+        if (iter > 0 && vht_gap < resolved.vht_gap) {
             break;
         }
     }
@@ -457,7 +544,7 @@ AssignmentResult run_integer_assignment(
     result.relaxed_link_flows = smoothed_flows;
 
     const auto final_start = Clock::now();
-    AssignmentResult final_result = run_final_integer_loading(network, int_od, options);
+    AssignmentResult final_result = run_final_integer_loading(network, int_od, od_nonzero, resolved);
     result.final_integer_loading_seconds =
         std::chrono::duration<double>(Clock::now() - final_start).count();
     result.link_flows = std::move(final_result.link_flows);

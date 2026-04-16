@@ -29,6 +29,12 @@ struct Network {
     int first_thru_node = 1;
     std::vector<Link> links;
     std::vector<std::vector<std::pair<int, int>>> adjacency;
+    // CSR adjacency for cache-friendly Dijkstra.
+    // csr_ptr[u] .. csr_ptr[u+1]-1 are the indices into csr_head / csr_link
+    // for all outgoing edges from node u.  Built by initialize_adjacency().
+    std::vector<int> csr_ptr;   // size: num_nodes + 2
+    std::vector<int> csr_head;  // destination node of each edge (size: links.size())
+    std::vector<int> csr_link;  // link index of each edge   (size: links.size())
     std::vector<std::vector<double>> od_matrix;
     std::unordered_map<std::uint64_t, int> edge_to_link;
 

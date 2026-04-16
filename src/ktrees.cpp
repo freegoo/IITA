@@ -20,27 +20,52 @@ std::uint64_t hash_path(const std::vector<int>& path) {
 }
 
 // Jaccard overlap between two link-index paths.
-// Uses a thread-local mark buffer (sized to total link count) so repeated
-// calls incur no allocation.  Links of `a` are marked, then we scan `b` to
-// count intersection; finally the marks on `a` are cleared (O(|a|) reset,
-// not O(|L|)).
+//
+// Short-path fast path (≤ LINEAR_THRESHOLD links each): nested linear scan
+// that keeps all data in L1 cache, avoiding random accesses to the full-
+// network mark array.  For typical transportation paths (10–40 links) this
+// is dramatically faster than the mark-array approach.
+//
+// Long-path fallback: mark array (thread-local, O(|a|) reset).
 double jaccard_overlap(
     const std::vector<int>& a,
     const std::vector<int>& b,
     std::vector<char>& mark) {
-    for (int x : a) {
-        mark[static_cast<std::size_t>(x)] = 1;
+    constexpr std::size_t LINEAR_THRESHOLD = 64;
+
+    const std::size_t sa = a.size();
+    const std::size_t sb = b.size();
+    if (sa == 0 || sb == 0) {
+        return 0.0;
     }
+
     std::size_t intersection = 0;
-    for (int x : b) {
-        if (mark[static_cast<std::size_t>(x)]) {
-            ++intersection;
+    if (sa <= LINEAR_THRESHOLD && sb <= LINEAR_THRESHOLD) {
+        // All data (≤128 ints) fits in L1 cache; O(|a|×|b|) beats cache-miss cost.
+        for (int x : a) {
+            for (int y : b) {
+                if (x == y) {
+                    ++intersection;
+                    break;
+                }
+            }
+        }
+    } else {
+        // Mark-array fallback for long paths.
+        for (int x : a) {
+            mark[static_cast<std::size_t>(x)] = 1;
+        }
+        for (int x : b) {
+            if (mark[static_cast<std::size_t>(x)]) {
+                ++intersection;
+            }
+        }
+        for (int x : a) {
+            mark[static_cast<std::size_t>(x)] = 0;
         }
     }
-    for (int x : a) {
-        mark[static_cast<std::size_t>(x)] = 0;
-    }
-    const std::size_t union_size = a.size() + b.size() - intersection;
+
+    const std::size_t union_size = sa + sb - intersection;
     return union_size == 0 ? 0.0
                            : static_cast<double>(intersection) / static_cast<double>(union_size);
 }

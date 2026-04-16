@@ -23,11 +23,38 @@ std::string dataset_prefix_from_dir(const std::string& dataset_dir) {
 }
 
 void Network::initialize_adjacency() {
+    // ---- legacy adjacency (vector-of-vectors) ----
     adjacency.assign(static_cast<std::size_t>(num_nodes + 1), {});
     for (std::size_t i = 0; i < links.size(); ++i) {
         const Link& link = links[i];
         if (link.tail >= 0 && link.tail < static_cast<int>(adjacency.size())) {
             adjacency[link.tail].push_back({link.head, static_cast<int>(i)});
+        }
+    }
+
+    // ---- CSR adjacency (flat arrays, cache-friendly Dijkstra) ----
+    // Step 1: count out-degree per node (using +1 offset for prefix-sum trick).
+    csr_ptr.assign(static_cast<std::size_t>(num_nodes + 2), 0);
+    for (const Link& link : links) {
+        if (link.tail >= 1 && link.tail <= num_nodes) {
+            csr_ptr[static_cast<std::size_t>(link.tail + 1)]++;
+        }
+    }
+    // Step 2: prefix sum → csr_ptr[u] = start of edges from node u.
+    for (int u = 1; u <= num_nodes + 1; ++u) {
+        csr_ptr[static_cast<std::size_t>(u)] += csr_ptr[static_cast<std::size_t>(u - 1)];
+    }
+    // Step 3: fill head/link arrays using a temporary write-position copy.
+    const std::size_t n_edges = links.size();
+    csr_head.resize(n_edges);
+    csr_link.resize(n_edges);
+    std::vector<int> pos(csr_ptr.begin(), csr_ptr.begin() + num_nodes + 1);
+    for (std::size_t i = 0; i < links.size(); ++i) {
+        const int u = links[i].tail;
+        if (u >= 1 && u <= num_nodes) {
+            const int p = pos[static_cast<std::size_t>(u)]++;
+            csr_head[static_cast<std::size_t>(p)] = links[i].head;
+            csr_link[static_cast<std::size_t>(p)] = static_cast<int>(i);
         }
     }
 }

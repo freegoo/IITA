@@ -1,9 +1,7 @@
 #include "iita/shortest_path.hpp"
 
 #include <algorithm>
-#include <functional>
 #include <limits>
-#include <queue>
 
 namespace iita {
 
@@ -37,6 +35,12 @@ void build_shortest_path_tree(
     auto cmp = [](const State& a, const State& b) { return a.first > b.first; };
     pq_buf.push_back({0.0, origin});
 
+    // Early-termination: once every zone node (1..num_zones) has been settled
+    // (popped with its final distance), all OD paths are available.
+    // For large networks this avoids processing many non-zone leaf nodes.
+    const int num_zones = network.num_zones;
+    int zones_settled = 0;
+
     while (!pq_buf.empty()) {
         std::pop_heap(pq_buf.begin(), pq_buf.end(), cmp);
         const State top = pq_buf.back();
@@ -44,12 +48,28 @@ void build_shortest_path_tree(
         const double dist_u = top.first;
         const int u = top.second;
         if (dist_u > out.dist[u]) {
-            continue;
+            continue;  // stale entry — skip without updating zone counter
         }
+
+        // Track zone settlements for early termination.
+        // Once all num_zones zone nodes are settled their pred_link paths are
+        // final (all on-path nodes have smaller distances and were settled first).
+        if (u >= 1 && u <= num_zones) {
+            if (++zones_settled >= num_zones) {
+                break;
+            }
+        }
+
         if (u < network.first_thru_node && u != origin) {
-            continue;
+            continue;  // centroid node: don't forward traffic through it
         }
-        for (const auto& [v, link_index] : network.adjacency[u]) {
+
+        // CSR adjacency: flat arrays, cache-friendly edge traversal.
+        const int edge_begin = network.csr_ptr[static_cast<std::size_t>(u)];
+        const int edge_end   = network.csr_ptr[static_cast<std::size_t>(u + 1)];
+        for (int e = edge_begin; e < edge_end; ++e) {
+            const int v          = network.csr_head[static_cast<std::size_t>(e)];
+            const int link_index = network.csr_link[static_cast<std::size_t>(e)];
             const double nd = dist_u + link_costs[static_cast<std::size_t>(link_index)];
             if (nd < out.dist[v]) {
                 out.dist[v] = nd;
@@ -87,9 +107,7 @@ std::vector<int> trace_path_links(
         }
         links.push_back(link_index);
         node = network.links[static_cast<std::size_t>(link_index)].tail;
-        // Guard against any future predecessor-chain changes that would let
-        // paths traverse centroid nodes. Endpoints may be centroids; internal
-        // nodes may not.
+        // Guard against centroid nodes appearing as interior path nodes.
         if (node != origin && node < network.first_thru_node) {
             return {};
         }

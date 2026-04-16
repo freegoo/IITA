@@ -121,7 +121,8 @@ void write_assignment_outputs(
         metrics << "  \"mean_abs_error\": " << demand_stats.mean_abs_error << ",\n";
         metrics << "  \"nonzero_retention\": " << demand_stats.nonzero_retention << ",\n";
         metrics << "  \"max_k_paths\": " << options.max_k_paths << ",\n";
-        metrics << "  \"theta\": " << options.theta << ",\n";
+        metrics << "  \"auto_theta\": " << (options.auto_theta ? "true" : "false") << ",\n";
+        metrics << "  \"theta\": " << result.resolved_theta << ",\n";
         metrics << "  \"max_iters\": " << options.max_iters << ",\n";
         metrics << "  \"vht_gap\": " << options.vht_gap << ",\n";
         metrics << "  \"load_seconds\": " << timing.load_seconds << ",\n";
@@ -146,7 +147,8 @@ void write_assignment_outputs(
         std::ofstream report(out_dir + "/report.md");
         report << "# IITA Report\n\n";
         report << "- Max K: `" << options.max_k_paths << "`\n";
-        report << "- Theta: `" << options.theta << "`\n";
+        report << "- Theta: `" << result.resolved_theta << "`"
+               << (options.auto_theta ? " *(auto)*" : "") << "\n";
         report << "- Max iters: `" << options.max_iters << "`\n";
         report << "- VHT gap: `" << options.vht_gap << "`\n";
         report << "- Integerized demand: `" << demand_stats.total_output << "`\n";
