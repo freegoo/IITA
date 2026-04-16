@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <iostream>
 #include <limits>
 #include <numeric>
 #include <random>
@@ -233,10 +234,12 @@ AssignmentResult run_final_integer_loading(
     Network& network,
     const std::vector<std::vector<std::int64_t>>& int_od,
     const std::vector<std::vector<int>>& od_nonzero,
-    const AssignmentOptions& options) {
+    const AssignmentOptions& options,
+    std::int64_t expected_total = 0) {
     AssignmentResult result;
     const std::size_t n_links = network.links.size();
     std::vector<double> final_flows(n_links, 0.0);
+    std::int64_t actual_assigned = 0;
 
     // Shared per-pass data: one set of (perturbed) link-cost vectors
     // consumed by every origin, matching the Python scipy reference.
@@ -256,6 +259,7 @@ AssignmentResult run_final_integer_loading(
     #endif
     {
         std::vector<double> local_flows(n_links, 0.0);
+        std::int64_t local_assigned = 0;
         std::vector<std::string> local_records;
         std::unordered_map<TurnKey, std::int64_t, TurnKeyHash> local_turns;
         const int tid =
@@ -304,6 +308,7 @@ AssignmentResult run_final_integer_loading(
                     if (c <= 0) {
                         continue;
                     }
+                    local_assigned += c;
                     choice.path_set[p].assigned_flow = c;
                     const double c_d = static_cast<double>(c);
                     for (int link_index : choice.path_set[p].link_indices) {
@@ -338,6 +343,7 @@ AssignmentResult run_final_integer_loading(
         #pragma omp critical
         #endif
         {
+            actual_assigned += local_assigned;
             for (std::size_t i = 0; i < n_links; ++i) {
                 final_flows[i] += local_flows[i];
             }
@@ -379,10 +385,18 @@ AssignmentResult run_final_integer_loading(
         });
 
     result.link_flows = final_flows;
+    result.total_assigned_vehicles = actual_assigned;
     for (std::size_t i = 0; i < n_links; ++i) {
         network.links[i].flow = final_flows[i];
     }
     network.update_travel_times();
+
+    if (expected_total > 0 && actual_assigned != expected_total) {
+        std::cerr << "[iita] Warning: vehicle conservation mismatch — "
+                  << "expected " << expected_total
+                  << ", assigned " << actual_assigned
+                  << " (" << (expected_total - actual_assigned) << " unrouted)\n";
+    }
     return result;
 }
 
@@ -544,13 +558,14 @@ AssignmentResult run_integer_assignment(
     result.relaxed_link_flows = smoothed_flows;
 
     const auto final_start = Clock::now();
-    AssignmentResult final_result = run_final_integer_loading(network, int_od, od_nonzero, resolved);
+    AssignmentResult final_result =
+        run_final_integer_loading(network, int_od, od_nonzero, resolved, total_demand);
     result.final_integer_loading_seconds =
         std::chrono::duration<double>(Clock::now() - final_start).count();
     result.link_flows = std::move(final_result.link_flows);
     result.path_records = std::move(final_result.path_records);
     result.turn_movements = std::move(final_result.turn_movements);
-    result.total_assigned_vehicles = total_demand;
+    result.total_assigned_vehicles = final_result.total_assigned_vehicles;
     result.assignment_total_seconds =
         result.expected_loading_seconds + result.final_integer_loading_seconds;
     return result;

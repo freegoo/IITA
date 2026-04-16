@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <iostream>
 #include <sstream>
 #include <stdexcept>
 
@@ -136,7 +137,47 @@ Network load_tntp_network(const std::string& net_file, const std::string& trips_
     network.initialize_adjacency();
     network.rebuild_edge_lookup();
     network.reset_flows();
+    validate_network(network);
     return network;
+}
+
+int validate_network(const Network& network) {
+    int warnings = 0;
+    const int max_node = network.num_nodes;
+
+    for (const Link& link : network.links) {
+        if (link.tail < 1 || link.tail > max_node) {
+            std::cerr << "[validate] link " << link.id
+                      << " tail=" << link.tail
+                      << " out of range [1," << max_node << "]\n";
+            ++warnings;
+        }
+        if (link.head < 1 || link.head > max_node) {
+            std::cerr << "[validate] link " << link.id
+                      << " head=" << link.head
+                      << " out of range [1," << max_node << "]\n";
+            ++warnings;
+        }
+        if (link.capacity <= 0.0) {
+            std::cerr << "[validate] link " << link.id
+                      << " (" << link.tail << "->" << link.head << ")"
+                      << " capacity=" << link.capacity << " <= 0\n";
+            ++warnings;
+        }
+        if (link.fftt <= 0.0) {
+            std::cerr << "[validate] link " << link.id
+                      << " (" << link.tail << "->" << link.head << ")"
+                      << " fftt=" << link.fftt << " <= 0\n";
+            ++warnings;
+        }
+    }
+    if (warnings > 0) {
+        std::cerr << "[validate] " << warnings << " issue(s) found in network ("
+                  << network.links.size() << " links, "
+                  << network.num_nodes << " nodes, "
+                  << network.num_zones << " zones)\n";
+    }
+    return warnings;
 }
 
 }  // namespace iita

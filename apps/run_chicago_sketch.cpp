@@ -53,6 +53,7 @@ int main(int argc, char** argv) {
         const double integerize_seconds = std::chrono::duration<double>(Clock::now() - int_start).count();
 
         iita::AssignmentOptions options;
+        options.integerize_strategy = iita::to_string(strategy);
         options.max_k_paths = std::stoi(arg_value(argc, argv, "--max-k", "19"));
         {
             const std::string theta_str = arg_value(argc, argv, "--theta", "0.5");

@@ -33,6 +33,9 @@ struct AssignmentOptions {
     double vht_gap = 1e-6;
     std::uint64_t seed = 42;
     bool capture_paths = true;
+    // Name of the OD integerization strategy used before this assignment run.
+    // Set by the caller for inclusion in metrics.json output.
+    std::string integerize_strategy = "S2B";
 };
 
 struct AssignmentResult {

@@ -64,6 +64,8 @@ add_executable(iita_tests
     tests/test_tntp.cpp
     tests/test_demand.cpp
     tests/test_logit.cpp
+    tests/test_rng.cpp
+    tests/test_ktrees.cpp
     tests/test_dijkstra.cpp
     tests/test_ita.cpp
 )

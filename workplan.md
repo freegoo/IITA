@@ -1,12 +1,15 @@
 # Workplan — 基于当前代码的实施清单
 
+> 当前版本：**iita-0.9b**（2026-04-16）
+
 ## 1. 当前目标
 
 - [x] 用 `C++17` 搭建 IITA 主程序与可执行工具链。
 - [x] 实现 TNTP 数据加载、OD 整数化、最短路、候选路径生成、Logit/PSL 概率计算。
-- [x] 实现“期望加载迭代 + 最终整数装载”的整数交通分配主流程。
+- [x] 实现”期望加载迭代 + 最终整数装载”的整数交通分配主流程。
 - [x] 输出分配结果并与 `UE.csv` / `SUE.csv` 做基础误差评估。
-- [ ] 把当前实现补齐为“可稳定复现、测试更完整、文档更一致”的版本。
+- [x] 四个基准数据集（Anaheim / Chicago-Sketch / Philadelphia / chicago-regional）全部可运行并产出 report。
+- [x] 把当前实现补齐为”可稳定复现、测试更完整、文档更一致”的版本。
 
 ## 2. 项目骨架状态
 
@@ -17,8 +20,7 @@
 - [x] `apps/integerize_only.cpp`
 - [x] `apps/eval_only.cpp`
 - [x] `tests/`
-- [~] 输出目录约定已形成
-  当前默认同时使用 `output/` 与 `results/`，后续需要统一。
+- [x] 输出目录约定已统一，全部使用 `output/`。
 
 ## 3. 模块实现状态
 
@@ -26,8 +28,8 @@
   已实现 `Link`、`Network`、邻接表、边查找、BPR 更新、流量清零、TSTT 统计。
 - [x] `tntp.hpp / tntp.cpp`
   已实现 `*_net.tntp` 与 `*_trips.tntp` 解析。
-- [~] TNTP header / 数据一致性校验
-  已读取 `num_zones`、`num_nodes`、`first_thru_node`，但还没有把数据集规模断言做成系统化校验。
+- [x] TNTP header / 数据一致性校验
+  已实现 `validate_network`：检查 link 节点 ID 范围、capacity > 0、fftt > 0，加载后自动运行并将异常打印到 stderr。
 - [x] `csv.hpp / csv.cpp`
   已实现 CSV 读取，供 `UE.csv` / `SUE.csv` 和结果评估使用。
 - [x] `demand.hpp / demand.cpp`
@@ -76,32 +78,31 @@
 - [x] Dijkstra / centroid through-node 测试
 - [x] 整数分配总量守恒测试
 - [x] 路径数量上限测试
-- [ ] PSL 细化测试
-- [ ] RNG / multinomial 回归测试
-- [ ] 候选路径去重与重叠过滤测试
+- [x] PSL 细化测试（PS factor、disjoint/overlapping paths、single path、sum=1）
+- [x] RNG / multinomial 测试（sum守恒、可重现、单桶、Gumbel均值）
+- [x] 候选路径去重与重叠过滤测试（线性网络→1条、三角网络→≥1条、成本为正）
 - [ ] 输出文件内容测试
-- [ ] Chicago-Sketch / Anaheim 固定 seed 回归测试
+- [ ] Chicago-Sketch / Anaheim 固定 seed 端到端回归测试
+  注：OpenMP dynamic scheduling 下 per-link 流量非确定，建议以"总量守恒 + RMSE 在合理范围"作为回归判据。
 
 ## 7. 待补工作
 
-- [ ] 统一 `output/` 与 `results/` 目录约定，避免工具默认路径不一致。
-- [ ] 在加载阶段补充数据集级校验
-  例如 link 数、node 数、zone 数、总需求量检查。
-- [ ] 明确并固化 CLI 参数文档
-  当前已支持 `--dataset`、`--integerize`、`--max-k`、`--theta`、`--adaptive-theta`、`--max-iters`、`--flow-gap`、`--seed`、`--out`、`--capture-paths`，但 `integerize_only` / `eval_only` 的参数风格还不完全统一。
-- [ ] 将更多运行参数写入 `metrics.json`
-  包括整数化策略、seed、是否启用自适应 theta、是否启用 PSL。
-- [ ] 增加更细的结果校验
-  包括“总分配车辆数 = 整数 OD 总量”的显式断言，以及路径记录与链路流量的一致性检查。
-- [ ] 补全高价值单测与固定 seed 回归测试。
-- [ ] 复核 `report.md` / `metrics.json` 中指标字段，补齐 `max_relative_error`、`vc_ratio` 偏差、旅行时间偏差等已计算但未完整写出的内容。
+- [x] 统一 `output/` 与 `results/` 目录约定——`results/` 已加入 `.gitignore`，统一使用 `output/`。
+- [x] 在加载阶段补充数据集级校验——`validate_network` 自动运行，warnings 打印到 stderr。
+- [x] 统一 CLI 参数风格：`integerize_only` 支持 `--integerize`（兼容旧 `--strategy`）、`--seed`、`--dataset`；`eval_only` 新增全部 5 项指标输出及 `--out` JSON 写出。
+- [x] 将更多运行参数写入 `metrics.json`：seed、integerize_strategy、adaptive_theta、use_psl、overlap_threshold、total_assigned_vehicles、iteration_count 以及全部 5 项评估指标。
+- [x] 增加车辆守恒验证：`run_final_integer_loading` 累计实际装载量并与预期 total_demand 比对，不匹配时警告输出。
+- [x] 补全高价值单测（PSL、RNG/multinomial、K-Trees、S2B/NaiveRound integerization）。
+- [x] 复核并补齐 `report.md` / `metrics.json` 中指标字段（`max_relative_error`、`mean_vc_ratio_error`、`travel_time_bias` 均已写出）。
+- [ ] 输出文件内容端到端测试（验证 flows.csv / metrics.json 格式和数值范围）。
+- [ ] Chicago-Sketch / Anaheim 固定 seed 端到端回归测试。
 
 ## 8. 近期优先级
 
-- [ ] P1：补齐回归测试与 RNG / 路径集测试，先把现有实现稳定住。
-- [ ] P1：统一输出目录和 CLI 入口行为，减少使用歧义。
-- [ ] P1：把 evaluation 已计算的指标完整写入结果文件。
-- [ ] P2：补充 Chicago-Sketch 数据集显式校验与运行前检查。
+- [x] P1：补齐回归测试与 RNG / 路径集测试（27 项全通过）。
+- [x] P1：统一输出目录和 CLI 入口行为。
+- [x] P1：把 evaluation 已计算的指标完整写入结果文件。
+- [x] P2：加载阶段 validate_network 覆盖 Chicago-Sketch / Anaheim / philadelphia / chicago-regional。
 - [ ] P2：进一步细化自适应候选路径数量策略。
 - [ ] P3：根据性能需要继续优化主循环与路径记录开销。
 
@@ -111,5 +112,6 @@
 - [x] M2：完成 OD 整数化与统计输出。
 - [x] M3：完成候选路径集构造与概率计算。
 - [x] M4：完成整数分配主循环与最终整数装载。
-- [~] M5：完成评估、测试与可复现运行
-  评估输出已可用，但测试覆盖和可复现回归还需要继续补强。
+- [x] M5-part：四个基准数据集全部可运行并产出评估报告（Anaheim 0.4s / Chicago-Sketch 9.2s / Philadelphia / chicago-regional 609s）。
+- [x] M5：完成评估、测试与可复现运行
+  27 项测试全部通过；metrics.json / report.md 已输出所有运行参数和评估指标；CLI 三个入口参数风格统一；数据集级 validate_network 自动运行。

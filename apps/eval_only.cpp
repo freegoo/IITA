@@ -1,3 +1,5 @@
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 
@@ -25,22 +27,21 @@ int main(int argc, char** argv) {
         iita::Network network = iita::load_tntp_network(
             dataset + "/" + prefix + "_net.tntp",
             dataset + "/" + prefix + "_trips.tntp");
-        const auto pred = iita::read_csv(arg_value(argc, argv, "--pred", "results/chicago_sketch/flows.csv"));
-        const auto reference = iita::read_csv(arg_value(argc, argv, "--ref", dataset + "/SUE.csv"));
-        int tail_col = -1;
-        int head_col = -1;
-        int flow_col = -1;
+
+        const auto pred = iita::read_csv(
+            arg_value(argc, argv, "--pred", "output/chicago_sketch/flows.csv"));
+        const auto reference = iita::read_csv(
+            arg_value(argc, argv, "--ref", dataset + "/SUE.csv"));
+
+        // Load predicted flows into the network.
+        int tail_col = -1, head_col = -1, flow_col = -1;
         for (std::size_t i = 0; i < pred.header.size(); ++i) {
-            if (pred.header[i] == "tail") {
-                tail_col = static_cast<int>(i);
-            } else if (pred.header[i] == "head") {
-                head_col = static_cast<int>(i);
-            } else if (pred.header[i] == "flow") {
-                flow_col = static_cast<int>(i);
-            }
+            if (pred.header[i] == "tail")      { tail_col = static_cast<int>(i); }
+            else if (pred.header[i] == "head") { head_col = static_cast<int>(i); }
+            else if (pred.header[i] == "flow") { flow_col = static_cast<int>(i); }
         }
         if (tail_col < 0 || head_col < 0 || flow_col < 0) {
-            throw std::runtime_error("Prediction csv missing tail/head/flow columns");
+            throw std::runtime_error("Prediction CSV missing tail/head/flow columns");
         }
         for (const auto& row : pred.rows) {
             const int tail = std::stoi(row.values[static_cast<std::size_t>(tail_col)]);
@@ -50,9 +51,30 @@ int main(int argc, char** argv) {
             }
         }
         network.update_travel_times();
+
         const auto metrics = iita::evaluate_against_reference(network, reference);
-        std::cout << "RMSE: " << metrics.rmse << "\n";
-        std::cout << "MAPE: " << metrics.mape << "\n";
+
+        std::cout << "RMSE: "               << metrics.rmse               << "\n";
+        std::cout << "MAPE: "               << metrics.mape               << "\n";
+        std::cout << "Max relative error: " << metrics.max_relative_error << "\n";
+        std::cout << "Mean VC ratio error: "<< metrics.mean_vc_ratio_error<< "\n";
+        std::cout << "Travel time bias: "   << metrics.travel_time_bias   << "\n";
+
+        // Optional JSON output.
+        const std::string out = arg_value(argc, argv, "--out", "");
+        if (!out.empty()) {
+            std::filesystem::create_directories(
+                std::filesystem::path(out).parent_path());
+            std::ofstream f(out);
+            f << "{\n";
+            f << "  \"rmse\": "               << metrics.rmse               << ",\n";
+            f << "  \"mape\": "               << metrics.mape               << ",\n";
+            f << "  \"max_relative_error\": " << metrics.max_relative_error << ",\n";
+            f << "  \"mean_vc_ratio_error\": "<< metrics.mean_vc_ratio_error<< ",\n";
+            f << "  \"travel_time_bias\": "   << metrics.travel_time_bias   << "\n";
+            f << "}\n";
+            std::cout << "Metrics written to " << out << "\n";
+        }
         return 0;
     } catch (const std::exception& ex) {
         std::cerr << "Error: " << ex.what() << "\n";

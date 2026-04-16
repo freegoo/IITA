@@ -115,16 +115,27 @@ void write_assignment_outputs(
     {
         std::ofstream metrics(out_dir + "/metrics.json");
         metrics << "{\n";
+        // --- Run configuration ---
+        metrics << "  \"integerize_strategy\": \"" << options.integerize_strategy << "\",\n";
+        metrics << "  \"seed\": " << options.seed << ",\n";
+        metrics << "  \"max_k_paths\": " << options.max_k_paths << ",\n";
+        metrics << "  \"auto_theta\": " << (options.auto_theta ? "true" : "false") << ",\n";
+        metrics << "  \"adaptive_theta\": " << (options.adaptive_theta ? "true" : "false") << ",\n";
+        metrics << "  \"use_psl\": " << (options.use_psl ? "true" : "false") << ",\n";
+        metrics << "  \"overlap_threshold\": " << options.overlap_threshold << ",\n";
+        metrics << "  \"theta\": " << result.resolved_theta << ",\n";
+        metrics << "  \"max_iters\": " << options.max_iters << ",\n";
+        metrics << "  \"vht_gap\": " << options.vht_gap << ",\n";
+        // --- Demand integerization ---
         metrics << "  \"total_input_demand\": " << demand_stats.total_input << ",\n";
         metrics << "  \"total_output_demand\": " << demand_stats.total_output << ",\n";
         metrics << "  \"max_abs_error\": " << demand_stats.max_abs_error << ",\n";
         metrics << "  \"mean_abs_error\": " << demand_stats.mean_abs_error << ",\n";
         metrics << "  \"nonzero_retention\": " << demand_stats.nonzero_retention << ",\n";
-        metrics << "  \"max_k_paths\": " << options.max_k_paths << ",\n";
-        metrics << "  \"auto_theta\": " << (options.auto_theta ? "true" : "false") << ",\n";
-        metrics << "  \"theta\": " << result.resolved_theta << ",\n";
-        metrics << "  \"max_iters\": " << options.max_iters << ",\n";
-        metrics << "  \"vht_gap\": " << options.vht_gap << ",\n";
+        // --- Assignment results ---
+        metrics << "  \"total_assigned_vehicles\": " << result.total_assigned_vehicles << ",\n";
+        metrics << "  \"iteration_count\": " << result.iterations.size() << ",\n";
+        // --- Timing ---
         metrics << "  \"load_seconds\": " << timing.load_seconds << ",\n";
         metrics << "  \"integerize_seconds\": " << timing.integerize_seconds << ",\n";
         metrics << "  \"assignment_seconds\": " << timing.assignment_seconds << ",\n";
@@ -134,11 +145,17 @@ void write_assignment_outputs(
         metrics << "  \"total_seconds\": " << timing.total_seconds;
         if (sue_metrics != nullptr) {
             metrics << ",\n  \"sue_rmse\": " << sue_metrics->rmse
-                    << ",\n  \"sue_mape\": " << sue_metrics->mape;
+                    << ",\n  \"sue_mape\": " << sue_metrics->mape
+                    << ",\n  \"sue_max_relative_error\": " << sue_metrics->max_relative_error
+                    << ",\n  \"sue_mean_vc_ratio_error\": " << sue_metrics->mean_vc_ratio_error
+                    << ",\n  \"sue_travel_time_bias\": " << sue_metrics->travel_time_bias;
         }
         if (ue_metrics != nullptr) {
             metrics << ",\n  \"ue_rmse\": " << ue_metrics->rmse
-                    << ",\n  \"ue_mape\": " << ue_metrics->mape;
+                    << ",\n  \"ue_mape\": " << ue_metrics->mape
+                    << ",\n  \"ue_max_relative_error\": " << ue_metrics->max_relative_error
+                    << ",\n  \"ue_mean_vc_ratio_error\": " << ue_metrics->mean_vc_ratio_error
+                    << ",\n  \"ue_travel_time_bias\": " << ue_metrics->travel_time_bias;
         }
         metrics << "\n}\n";
     }
@@ -146,10 +163,15 @@ void write_assignment_outputs(
     {
         std::ofstream report(out_dir + "/report.md");
         report << "# IITA Report\n\n";
+        report << "- Integerize strategy: `" << options.integerize_strategy << "`\n";
+        report << "- Seed: `" << options.seed << "`\n";
         report << "- Max K: `" << options.max_k_paths << "`\n";
         report << "- Theta: `" << result.resolved_theta << "`"
                << (options.auto_theta ? " *(auto)*" : "") << "\n";
+        report << "- Adaptive theta: `" << (options.adaptive_theta ? "true" : "false") << "`\n";
+        report << "- PSL: `" << (options.use_psl ? "true" : "false") << "`\n";
         report << "- Max iters: `" << options.max_iters << "`\n";
+        report << "- Iterations run: `" << result.iterations.size() << "`\n";
         report << "- VHT gap: `" << options.vht_gap << "`\n";
         report << "- Integerized demand: `" << demand_stats.total_output << "`\n";
         report << "- Final assigned vehicles: `" << result.total_assigned_vehicles << "`\n";
@@ -163,10 +185,16 @@ void write_assignment_outputs(
         if (sue_metrics != nullptr) {
             report << "- SUE RMSE: `" << sue_metrics->rmse << "`\n";
             report << "- SUE MAPE: `" << sue_metrics->mape << "`\n";
+            report << "- SUE max relative error: `" << sue_metrics->max_relative_error << "`\n";
+            report << "- SUE mean VC ratio error: `" << sue_metrics->mean_vc_ratio_error << "`\n";
+            report << "- SUE travel time bias: `" << sue_metrics->travel_time_bias << "`\n";
         }
         if (ue_metrics != nullptr) {
             report << "- UE RMSE: `" << ue_metrics->rmse << "`\n";
             report << "- UE MAPE: `" << ue_metrics->mape << "`\n";
+            report << "- UE max relative error: `" << ue_metrics->max_relative_error << "`\n";
+            report << "- UE mean VC ratio error: `" << ue_metrics->mean_vc_ratio_error << "`\n";
+            report << "- UE travel time bias: `" << ue_metrics->travel_time_bias << "`\n";
         }
         report << "\n## Iterations\n\n";
         report << "| iter | flow_l1 | flow_linf | tstt |\n";
