@@ -20,7 +20,31 @@
       "Bash(build/iita_tests_new.exe)",
       "Bash(g++ -std=c++17 -O2 -Iinclude -c src/shortest_path.cpp -o build/obj/shortest_path.o)",
       "Bash(g++ -std=c++17 -O2 build/obj/shortest_path.o build/obj/network.o build/obj/tntp.o build/obj/csv.o build/obj/demand.o build/obj/ktrees.o build/obj/logit.o build/obj/rng.o build/obj/ita.o build/obj/evaluation.o build/obj/integerize_only.o -o build/integerize_only_new.exe)",
-      "Bash(build/integerize_only_new.exe --help)"
+      "Bash(build/integerize_only_new.exe --help)",
+      "Bash(git commit -m ':*)",
+      "Bash(python plot_flow_comparison.py)",
+      "Skill(update-config)",
+      "Skill(update-config:*)",
+      "Bash(where python:*)",
+      "Bash(conda info:*)",
+      "Bash(python scripts/plot_flow_comparison.py)",
+      "Bash(python scripts/plot_ue_tntp.py)",
+      "Bash(cmake --build . --config Release --target run_chicago_sketch)",
+      "Bash(build/Release/iita.exe --dataset Datasets/Anaheim --theta auto --max-iters 5 --out /tmp/iita_autotest)",
+      "Bash(build/Release/iita.exe --dataset Datasets/Chicago-Sketch --theta auto --max-iters 5 --out /tmp/iita_cs_test)",
+      "Bash(build/Release/iita.exe --dataset Datasets/Philadelphia --theta auto --max-iters 5 --out /tmp/iita_ph_test)",
+      "Bash(build/Release/iita.exe --dataset Datasets/Anaheim --theta auto --max-iters 200 --out output/datasets/Anaheim_auto_theta)",
+      "Bash(cmake --build build --config Release --target run_chicago_sketch)",
+      "Bash(./build/Release/iita.exe --dataset Datasets/Anaheim --out output/anaheim)",
+      "Bash(./build/Release/iita.exe --dataset Datasets/Chicago-Sketch --out output/chicago_sketch)",
+      "Bash(./build/Release/iita.exe --dataset Datasets/Philadelphia --out output/philadelphia)",
+      "Bash(./build/Release/iita.exe --dataset Datasets/chicago-regional --out output/chicago_regional --max-iters 50)",
+      "Bash(python scripts/plot_all_flow_scatter.py)",
+      "Bash(python scripts/plot_anaheim_theta_comparison.py)",
+      "Bash(cmake --build build --config Release -j4)",
+      "Bash(./build/iita_tests.exe)",
+      "Bash(./build/iita.exe --dataset Datasets/Chicago-Sketch --max-iters 20 --max-k 10)",
+      "Bash(./build/iita.exe --dataset Datasets/Philadelphia --max-iters 10 --max-k 10)"
     ]
   }
 }
