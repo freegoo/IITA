@@ -1,6 +1,6 @@
 # Workplan — 基于当前代码的实施清单
 
-> 当前版本：**iita-1.2a**（2026-04-17）
+> 当前版本：**iita-1.3a**（2026-04-17）
 
 ## 1. 当前目标
 
@@ -14,6 +14,9 @@
 - [x] Release 模式 + 代码级性能优化，Anaheim 5.6× / Chicago-Sketch 2.7× 提速。
 - [x] 预期装载阶段路径缓存 + 平台期提前停止，减少迭代次数和总耗时。
 - [x] 修复 Chicago-Sketch 输入数据：centroid connector 的 `fftt`、`FIRST THRU NODE` 与 intrazonal trips。
+- [x] 最终整数装载从单次 multinomial 采样改为 N 次整数采样的 MSA 平均，
+  消除 BPR 凸性（Jensen）引入的 VHT 偏差；auto-theta 下限由 0.1 提升到 2.0，
+  将 chicago-regional VHT 超 UE 从 +83.3% 降至 +44.1%。
 
 ## 2. 项目骨架状态
 
@@ -47,7 +50,9 @@
 - [x] `rng.hpp / rng.cpp`
   已实现 Gumbel（inline 53-bit 直接采样）、分类抽样和 multinomial 抽样。
 - [x] `ita.hpp / ita.cpp`
-  已实现整数分配主循环、饱和度感知 theta 缩放、收敛判据、OD 路径缓存、平台期提前停止、最终整数装载、路径审计记录。
+  已实现整数分配主循环、饱和度感知 theta 缩放、收敛判据、OD 路径缓存、平台期提前停止、
+  最终整数装载 MSA 平滑（`final_smoothing_iters` 次整数 multinomial 采样的 MSA 平均，种子取自松弛平衡解）、
+  auto-theta 下限 2.0（UE 定向）、路径审计记录。
 - [x] `evaluation.hpp / evaluation.cpp`
   已实现误差统计以及 `flows.csv`、`relaxed_flows.csv`、`metrics.json`、`report.md`、`path_records.csv` 输出。
 
@@ -59,7 +64,9 @@
 - [x] 为非零 OD 构造候选路径集，路径数随需求规模自适应变化，且满足 `k <= 19`。
 - [x] 对候选路径计算成本、重叠度、效用和选择概率（PSL）。
 - [x] 在主迭代中按共享扰动成本构造多棵 SPT，进行期望加载平滑。
-- [x] 在最终装载阶段进行整数 multinomial 抽样，保证最终链路流量为整数。
+- [x] 最终装载阶段对 N 次整数 multinomial 抽样做 MSA 平均：
+  每次采样后用平均流量更新 BPR 代价，下一次采样使用新的最短路/候选路径集；
+  避免单次整数实现被凸性 BPR 放大导致的 VHT 虚高；最后一次采样的路径/转向仍用于审计输出。
 - [x] 输出与 `SUE.csv` / `UE.csv` 的 `RMSE`、`MAPE` 等基础指标。
 - [x] 支持 OpenMP 并行（按 origin 并行执行主循环；K 棵扰动树并行生成）。
 - [x] 饱和度感知 theta 缩放：低饱和 OD 集中于最短路，高饱和 OD 分散到备选路径。
@@ -70,8 +77,11 @@
 
 ## 5. 当前实现与原始设想的差异
 
-- [~] "逐车随机抽样"已等价替换为"每个 OD 一次 multinomial 抽样"（结果仍为整数）。
-- [~] 主循环采用"期望加载迭代 + 最终整数装载"两阶段，并非每轮完整整数随机装载。
+- [~] "逐车随机抽样"已等价替换为"每个 OD 一次 multinomial 抽样"（每次采样仍为整数）。
+- [~] 主循环采用"期望加载迭代（分数 MSA）+ 最终整数装载（整数 MSA）"两阶段。
+- [~] 最终装载对外报告的 `flows.csv` 为 N 次整数实现的 MSA 平均，因此为分数；
+  单次整数实现用于 `turn_movements.csv` 和 `path_records.csv`；
+  `total_assigned_vehicles` 统计最后一次整数实现的总车辆数。
 - [~] 候选路径数量由需求规模分段决定，未与相对成本联合建模。
 - [~] 结果输出包含额外的 `relaxed_flows.csv` 和 `path_records.csv`。
 
@@ -126,3 +136,7 @@
   Anaheim 1.07s → 0.19s；Chicago-Sketch 17.3s → 6.4s。
 - [x] M8：IITA 1.2a——默认 `vht_gap=1e-4`、路径缓存与平台期停止、Chicago-Sketch 数据修复。
   当前默认参数实测：Anaheim 5 次迭代 / 0.06s；Chicago-Sketch 23 次迭代 / 1.86s。
+- [x] M9：最终整数装载 MSA 平滑 + auto-theta UE 定向（`final_smoothing_iters=8`，下限 θ≥2.0）。
+  chicago-regional VHT 超 UE：+83.3% → +44.1%（UE RMSE 360.9→317.1，UE 最大相对误差 1730→879，
+  UE travel-time bias 0.149→0.060）；同时总耗时 838.9s → 767.3s。
+  新增 CLI `--final-smooth N`。

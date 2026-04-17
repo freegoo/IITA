@@ -31,6 +31,13 @@ struct AssignmentOptions {
     double overlap_threshold = 0.95;
     int max_iters = 200;
     double vht_gap = 1e-4;
+    // Number of integer-sampling MSA iterations in the final loading phase.
+    // At >1 the final loading averages multiple multinomial realizations,
+    // which cancels the convex-BPR Jensen bias introduced by a single
+    // integer realization (single-sample VHT can be ~20–30% above the
+    // relaxed equilibrium on congested networks like chicago-regional).
+    // Set to 1 to reproduce the legacy one-shot behaviour.
+    int final_smoothing_iters = 8;
     std::uint64_t seed = 42;
     bool capture_paths = true;
     // Name of the OD integerization strategy used before this assignment run.

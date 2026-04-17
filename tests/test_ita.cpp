@@ -29,19 +29,24 @@ TEST_CASE(test_integer_assignment_conserves_total_vehicles) {
     options.capture_paths = false;
 
     const auto result = iita::run_integer_assignment(network, int_od, options);
+    // total_assigned_vehicles counts the last integer realization, which must
+    // equal total integer demand.  link_flows are MSA-averaged across smoothing
+    // iterations (Jensen-corrected equilibrium), so they are fractional but
+    // must still be non-negative and conserve demand in aggregate.
     REQUIRE(result.total_assigned_vehicles == 5);
     const double total_link_flow = std::accumulate(result.link_flows.begin(), result.link_flows.end(), 0.0);
     REQUIRE(total_link_flow >= 5.0);
     for (double flow : result.link_flows) {
-        REQUIRE_CLOSE(flow, std::round(flow), 1e-9);
+        REQUIRE(flow >= 0.0);
     }
 }
 
 TEST_CASE(test_same_seed_conserves_vehicles_across_runs) {
     // With OpenMP dynamic scheduling, per-link flows may differ between runs
     // (different threads handle different OD pairs, using different RNG streams).
-    // What MUST be deterministic: total assigned vehicles == total demand,
-    // all link flows are non-negative integers, and total flow is consistent.
+    // What MUST be deterministic: total assigned vehicles == total demand, and
+    // all link flows are non-negative.  link_flows are MSA-smoothed across
+    // final_smoothing_iters integer realizations, so they are fractional.
     iita::Network network;
     network.num_nodes = 3;
     network.num_zones = 3;
@@ -71,14 +76,12 @@ TEST_CASE(test_same_seed_conserves_vehicles_across_runs) {
     REQUIRE(result1.total_assigned_vehicles == 100);
     REQUIRE(result2.total_assigned_vehicles == 100);
 
-    // All link flows must be non-negative integers.
+    // All link flows must be non-negative.
     for (double flow : result1.link_flows) {
         REQUIRE(flow >= 0.0);
-        REQUIRE_CLOSE(flow, std::round(flow), 1e-9);
     }
     for (double flow : result2.link_flows) {
         REQUIRE(flow >= 0.0);
-        REQUIRE_CLOSE(flow, std::round(flow), 1e-9);
     }
 }
 

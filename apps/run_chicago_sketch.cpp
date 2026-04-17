@@ -44,6 +44,15 @@ int main(int argc, char** argv) {
         const auto load_start = Clock::now();
         iita::Network network = iita::load_tntp_network(net, trips);
         const double load_seconds = std::chrono::duration<double>(Clock::now() - load_start).count();
+
+        // Optional demand scaling: multiply every OD entry by the given factor.
+        const double demand_scale = std::stod(arg_value(argc, argv, "--demand-scale", "1.0"));
+        if (demand_scale != 1.0) {
+            for (auto& row : network.od_matrix)
+                for (auto& v : row)
+                    v *= demand_scale;
+        }
+
         iita::IntegerizationStats demand_stats;
         const auto strategy = iita::parse_integerization_strategy(
             arg_value(argc, argv, "--integerize", "S2B"));
@@ -70,6 +79,8 @@ int main(int argc, char** argv) {
         options.max_iters = std::stoi(arg_value(argc, argv, "--max-iters", "200"));
         options.vht_gap = std::stod(
             arg_value(argc, argv, "--vht-gap", arg_value(argc, argv, "--flow-gap", "1e-4")));
+        options.final_smoothing_iters =
+            std::stoi(arg_value(argc, argv, "--final-smooth", "8"));
         options.seed = seed;
         options.capture_paths = has_flag(argc, argv, "--capture-paths");
 

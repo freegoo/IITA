@@ -22,3 +22,10 @@ resources/
 
 #scripts
 scripts/
+
+.bench/
+.claude/
+.vscode/
+
+apps/
+build-release/ 

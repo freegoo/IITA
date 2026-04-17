@@ -354,21 +354,32 @@ std::vector<double> run_expected_loading_iteration(
     return next_flows;
 }
 
-AssignmentResult run_final_integer_loading(
+// One integer multinomial-sampling pass over all ODs.  Used both as the
+// MSA body of run_final_integer_loading and (on the last iteration) to
+// produce turn movements + path records for the reported solution.
+struct IntegerSamplingPass {
+    std::vector<double> aux_flows;        // integer counts materialised as doubles
+    std::int64_t total_assigned = 0;
+    std::vector<std::string> path_records;
+    std::vector<AssignmentResult::TurnMovementRecord> turn_movements;
+};
+
+IntegerSamplingPass run_integer_sampling_pass(
     Network& network,
     const std::vector<std::vector<std::int64_t>>& int_od,
     const std::vector<std::vector<int>>& od_nonzero,
     const AssignmentOptions& options,
-    std::int64_t expected_total = 0) {
-    AssignmentResult result;
+    std::vector<std::vector<double>>& shared_costs_k_buf,
+    std::uint64_t pass_seed,
+    int pass_idx,
+    bool collect_records) {
+    IntegerSamplingPass out;
     const std::size_t n_links = network.links.size();
-    std::vector<double> final_flows(n_links, 0.0);
-    std::int64_t actual_assigned = 0;
+    out.aux_flows.assign(n_links, 0.0);
 
     const int k_total = std::max(1, std::min(options.max_k_paths, 19));
-    std::vector<std::vector<double>> shared_costs_k;
-    build_shared_link_costs(network, k_total, options.theta,
-                            options.seed ^ 0x9E3779B97F4A7C15ULL, 0, shared_costs_k);
+    build_shared_link_costs(network, k_total, options.theta, pass_seed, pass_idx, shared_costs_k_buf);
+    const std::vector<std::vector<double>>& shared_costs_k = shared_costs_k_buf;
     const std::vector<double>& link_costs = shared_costs_k[0];
 
     std::unordered_map<TurnKey, std::size_t, TurnKeyHash> turn_index;
@@ -388,7 +399,8 @@ AssignmentResult run_final_integer_loading(
             #else
             0;
             #endif
-        std::mt19937_64 rng(options.seed ^ 0x9E3779B97F4A7C15ULL ^
+        std::mt19937_64 rng(pass_seed ^
+                            (static_cast<std::uint64_t>(pass_idx + 1) * 0xBF58476D1CE4E5B9ULL) ^
                             static_cast<std::uint64_t>(tid + 1));
 
         std::vector<ShortestPathTree> trees(static_cast<std::size_t>(k_total));
@@ -429,8 +441,6 @@ AssignmentResult run_final_integer_loading(
                     continue;
                 }
 
-                // Multinomial sampling: one call per OD pair instead of
-                // `demand` per-vehicle categorical draws.  O(K) vs O(demand*K).
                 sample_multinomial(rng, demand, probs_scratch, counts_buf);
                 for (std::size_t p = 0; p < path_set.size(); ++p) {
                     const std::int64_t c = counts_buf[p];
@@ -443,13 +453,15 @@ AssignmentResult run_final_integer_loading(
                     for (int link_index : path_set[p].link_indices) {
                         local_flows[static_cast<std::size_t>(link_index)] += c_d;
                     }
-                    const auto& path_links = path_set[p].link_indices;
-                    for (std::size_t idx = 1; idx < path_links.size(); ++idx) {
-                        local_turns[{path_links[idx - 1], path_links[idx]}] += c;
+                    if (collect_records) {
+                        const auto& path_links = path_set[p].link_indices;
+                        for (std::size_t idx = 1; idx < path_links.size(); ++idx) {
+                            local_turns[{path_links[idx - 1], path_links[idx]}] += c;
+                        }
                     }
                 }
 
-                if (options.capture_paths) {
+                if (collect_records && options.capture_paths) {
                     for (std::size_t p = 0; p < path_set.size(); ++p) {
                         if (path_set[p].assigned_flow <= 0) {
                             continue;
@@ -472,36 +484,102 @@ AssignmentResult run_final_integer_loading(
         #pragma omp critical
         #endif
         {
-            actual_assigned += local_assigned;
+            out.total_assigned += local_assigned;
             for (std::size_t i = 0; i < n_links; ++i) {
-                final_flows[i] += local_flows[i];
+                out.aux_flows[i] += local_flows[i];
             }
-            result.path_records.insert(result.path_records.end(), local_records.begin(), local_records.end());
-            for (const auto& [key, flow] : local_turns) {
-                auto it = turn_index.find(key);
-                if (it != turn_index.end()) {
-                    result.turn_movements[it->second].flow += flow;
-                } else {
-                    const Link& in_link  = network.links[static_cast<std::size_t>(key.in_link_index)];
-                    const Link& out_link = network.links[static_cast<std::size_t>(key.out_link_index)];
-                    const std::size_t idx = result.turn_movements.size();
-                    turn_index[key] = idx;
-                    result.turn_movements.push_back({
-                        in_link.tail,
-                        in_link.head,
-                        out_link.head,
-                        in_link.id,
-                        out_link.id,
-                        flow
-                    });
+            if (collect_records) {
+                out.path_records.insert(out.path_records.end(),
+                                        local_records.begin(), local_records.end());
+                for (const auto& [key, flow] : local_turns) {
+                    auto it = turn_index.find(key);
+                    if (it != turn_index.end()) {
+                        out.turn_movements[it->second].flow += flow;
+                    } else {
+                        const Link& in_link  = network.links[static_cast<std::size_t>(key.in_link_index)];
+                        const Link& out_link = network.links[static_cast<std::size_t>(key.out_link_index)];
+                        const std::size_t idx = out.turn_movements.size();
+                        turn_index[key] = idx;
+                        out.turn_movements.push_back({
+                            in_link.tail,
+                            in_link.head,
+                            out_link.head,
+                            in_link.id,
+                            out_link.id,
+                            flow
+                        });
+                    }
                 }
             }
         }
     }
+    return out;
+}
+
+// Run the final integer loading as an MSA average of `smoothing_iters` integer
+// realizations, seeded from the relaxed fractional equilibrium.
+//
+// Single-pass integer loading (smoothing_iters==1) biases VHT upward on
+// congested networks: each link sees the variance of one multinomial draw
+// rather than its expectation, and BPR's convex f^power term converts that
+// variance into extra travel-time by Jensen's inequality.  For chicago-
+// regional this inflated VHT by ~29% vs the relaxed equilibrium.  MSA-averaging
+// `N` integer draws shrinks the per-link variance ~1/N and recovers the
+// relaxed-equilibrium VHT while still producing integer turn counts from
+// the last realization.
+AssignmentResult run_final_integer_loading(
+    Network& network,
+    const std::vector<std::vector<std::int64_t>>& int_od,
+    const std::vector<std::vector<int>>& od_nonzero,
+    const AssignmentOptions& options,
+    const std::vector<double>& seed_flows,
+    std::int64_t expected_total = 0) {
+    AssignmentResult result;
+    const std::size_t n_links = network.links.size();
+
+    const int smoothing_iters = std::max(1, options.final_smoothing_iters);
+    const std::uint64_t base_seed = options.seed ^ 0x9E3779B97F4A7C15ULL;
+
+    std::vector<double> msa_flows = seed_flows;
+    if (msa_flows.size() != n_links) {
+        msa_flows.assign(n_links, 0.0);
+    }
+
+    // Initialise network flows from the relaxed equilibrium so the first
+    // pass's BPR costs match the seed state.
+    for (std::size_t i = 0; i < n_links; ++i) {
+        network.links[i].flow = msa_flows[i];
+    }
+    network.update_travel_times();
+
+    std::vector<std::vector<double>> shared_costs_k_buf;
+    IntegerSamplingPass last_pass;
+
+    for (int iter = 0; iter < smoothing_iters; ++iter) {
+        const bool is_last = (iter == smoothing_iters - 1);
+        IntegerSamplingPass pass = run_integer_sampling_pass(
+            network, int_od, od_nonzero, options, shared_costs_k_buf,
+            base_seed, iter, /*collect_records=*/is_last);
+
+        // MSA update: step size 1/(iter+2) — equivalent to treating the
+        // seed (relaxed equilibrium) as a "0th" observation, so after one
+        // pass we land halfway between seed and first integer draw.  This
+        // preserves the relaxed equilibrium signal when smoothing_iters==1.
+        const double alpha = 1.0 / static_cast<double>(iter + 2);
+        for (std::size_t i = 0; i < n_links; ++i) {
+            msa_flows[i] += alpha * (pass.aux_flows[i] - msa_flows[i]);
+            network.links[i].flow = msa_flows[i];
+        }
+        network.update_travel_times();
+
+        if (is_last) {
+            last_pass = std::move(pass);
+        }
+    }
 
     std::sort(
-        result.turn_movements.begin(),
-        result.turn_movements.end(),
+        last_pass.turn_movements.begin(),
+        last_pass.turn_movements.end(),
         [](const AssignmentResult::TurnMovementRecord& a, const AssignmentResult::TurnMovementRecord& b) {
             if (a.via_node != b.via_node) {
                 return a.via_node < b.via_node;
@@ -512,18 +590,16 @@ AssignmentResult run_final_integer_loading(
             return a.to_node < b.to_node;
         });
 
-    result.link_flows = final_flows;
-    result.total_assigned_vehicles = actual_assigned;
-    for (std::size_t i = 0; i < n_links; ++i) {
-        network.links[i].flow = final_flows[i];
-    }
-    network.update_travel_times();
+    result.link_flows = std::move(msa_flows);
+    result.total_assigned_vehicles = last_pass.total_assigned;
+    result.path_records = std::move(last_pass.path_records);
+    result.turn_movements = std::move(last_pass.turn_movements);
 
-    if (expected_total > 0 && actual_assigned != expected_total) {
+    if (expected_total > 0 && last_pass.total_assigned != expected_total) {
         std::cerr << "[iita] Warning: vehicle conservation mismatch — "
                   << "expected " << expected_total
-                  << ", assigned " << actual_assigned
-                  << " (" << (expected_total - actual_assigned) << " unrouted)\n";
+                  << ", assigned " << last_pass.total_assigned
+                  << " (" << (expected_total - last_pass.total_assigned) << " unrouted)\n";
     }
     return result;
 }
@@ -591,7 +667,12 @@ double compute_auto_theta(const Network& network, int n_sample) {
     // Set sigma so E[Gumbel perturbation at T=median] == std_dev:
     //   theta = 0.5772 * median / std_dev  (0.5772 ≈ Euler–Mascheroni constant)
     const double theta = 0.5772 * median / std_dev;
-    return std::max(0.1, std::min(theta, 20.0));
+    // Floor at 2.0: on large heterogeneous networks (e.g. chicago-regional)
+    // the median/std ratio drops below 2, which yields heavy Logit dispersion
+    // (SUE).  Pure IITA targets UE, so clamp σ = 1/θ ≤ 0.5 to keep perturbations
+    // tight.  The Python reference uses θ = 2.0 as its default for the same
+    // reason (see ref/itam_py/integer_assignment.py:894).
+    return std::max(2.0, std::min(theta, 20.0));
 }
 
 AssignmentResult run_integer_assignment(
@@ -704,7 +785,8 @@ AssignmentResult run_integer_assignment(
 
     const auto final_start = Clock::now();
     AssignmentResult final_result =
-        run_final_integer_loading(network, int_od, od_nonzero, resolved, total_demand);
+        run_final_integer_loading(
+            network, int_od, od_nonzero, resolved, smoothed_flows, total_demand);
     result.final_integer_loading_seconds =
         std::chrono::duration<double>(Clock::now() - final_start).count();
     result.link_flows = std::move(final_result.link_flows);

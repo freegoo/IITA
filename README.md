@@ -1,8 +1,8 @@
 # IITA — Integer (Iterative) Traffic Assignment
 
-> Version **iita-1.2a** · C++17 · CMake · Windows / Linux
+> Version **iita-1.3a** · C++17 · CMake · Windows / Linux
 
-A research implementation of Integer Traffic Assignment on standard [TNTP](https://github.com/bstabler/TransportationNetworks) benchmark networks. The algorithm distributes OD demand as discrete integer vehicles via K-Trees path generation, Logit / Path-Size-Logit route choice, and multinomial sampling, iterated until VHT gap convergence.
+A research implementation of Integer Traffic Assignment on standard [TNTP](https://github.com/bstabler/TransportationNetworks) benchmark networks. The algorithm distributes OD demand as discrete integer vehicles via K-Trees path generation, Logit / Path-Size-Logit route choice, and multinomial sampling. Assignment runs in two stages: an expected-loading MSA phase (fractional) to locate the stochastic equilibrium, then a final integer-loading phase that MSA-averages several integer multinomial realizations (seeded from the relaxed equilibrium) to keep the reported flow free of single-realization Jensen bias on congested links.
 
 ---
 
@@ -61,13 +61,15 @@ iita.exe --dataset <path> [options]
 | ---- | ------- | ----------- |
 | `--dataset <path>` | `Datasets/Chicago-Sketch` | Path to TNTP dataset directory |
 | `--out <path>` | `output/chicago_sketch` | Output directory |
-| `--theta <value\|auto>` | `0.5` | Logit dispersion parameter; `auto` samples ODs to calibrate |
+| `--theta <value\|auto>` | `0.5` | Logit dispersion parameter; `auto` samples ODs to calibrate, clamped to `[2.0, 20.0]` for UE-targeting |
 | `--theta-sample <n>` | `50` | OD sample size for auto-theta calibration |
 | `--adaptive-theta` | off | Enable per-OD adaptive theta scaling |
 | `--max-k <n>` | `19` | Max candidate paths per OD |
-| `--max-iters <n>` | `200` | Max assignment iterations |
+| `--max-iters <n>` | `200` | Max expected-loading (MSA) iterations |
 | `--vht-gap <v>` | `1e-4` | VHT convergence threshold |
+| `--final-smooth <n>` | `8` | Integer multinomial realizations MSA-averaged in the final loading phase; `1` reproduces the legacy single-realization behaviour |
 | `--integerize <S1\|S2\|S2B\|S3>` | `S2B` | OD integerization strategy |
+| `--demand-scale <f>` | `1.0` | Multiply every OD entry by `f` before integerization |
 | `--seed <n>` | `42` | RNG seed |
 | `--capture-paths` | off | Write `path_records.csv` (large on big networks) |
 
@@ -77,9 +79,9 @@ iita.exe --dataset <path> [options]
 # Anaheim with auto theta
 ./build/iita.exe --dataset Datasets/Anaheim --theta auto --out output/anaheim
 
-# Chicago-Regional (large, ~10 min)
+# Chicago-Regional (large, ~13 min)
 ./build/iita.exe --dataset Datasets/chicago-regional --theta auto \
-    --max-iters 50 --out output/chicago_regional
+    --max-iters 200 --final-smooth 8 --out output/chicago_regional
 ```
 
 ---
@@ -90,35 +92,39 @@ Each run writes to the specified `--out` directory:
 
 | File | Contents |
 | ---- | -------- |
-| `flows.csv` | Final integer link flows |
-| `relaxed_flows.csv` | Expected (fractional) link flows before final sampling |
-| `metrics.json` | RMSE / MAPE vs SUE and UE, timing, iteration count |
+| `flows.csv` | MSA-averaged link flows from the final integer-loading phase (fractional when `--final-smooth > 1`) + BPR travel times and v/c ratios |
+| `relaxed_flows.csv` | Fractional link flows from the expected-loading MSA phase |
+| `turn_movements.csv` | Integer turn volumes from the last integer realization of the final-loading phase |
+| `metrics.json` | RMSE / MAPE vs SUE and UE, timing, iteration count, resolved theta |
 | `report.md` | Human-readable summary with iteration table |
-| `path_records.csv` | Per-path audit records (only with `--capture-paths`) |
+| `path_records.csv` | Per-path audit records from the last integer realization (only with `--capture-paths`) |
 
 ---
 
 ## Benchmark results
 
-Results at current default settings (`--theta auto`, `--max-k 19`, `--max-iters 200`, `--vht-gap 1e-4`, Release build):
+Results at current default settings (`--theta auto`, `--max-k 19`, `--max-iters 200`, `--vht-gap 1e-4`, `--final-smooth 8`, Release build, seed = 42):
 
-| Dataset | Vehicles | SUE RMSE | SUE MAPE | UE RMSE | Time |
-| ------- | -------- | -------- | -------- | ------- | ---- |
-| Anaheim | 104,697 | 398 | 2.51% | 1,749 | 0.06 s |
-| Chicago-Sketch | 1,137,495 | 827 | 0.22% | 328 | 1.86 s |
-| chicago-regional | — | — | — | — | ~10 min |
+| Dataset | Vehicles | Theta | SUE RMSE | UE RMSE | UE MAPE | VHT vs UE | Time |
+| ------- | -------- | ----- | -------- | ------- | ------- | --------- | ---- |
+| Anaheim | 104,697 | 2.00 | 329 | 1,782 | 64.1% | −18.7% | 0.15 s |
+| Chicago-Sketch | 1,137,495 | 2.00 | 844 | 253 | 1.71% | +2.0% | 6.0 s |
+| chicago-regional | 1,316,341 | 2.00 | 422 | 317 | 4.70% | +44.1% | 767 s |
+
+"VHT vs UE" is total vehicle-hours traveled (sum of `flow × travel_time`) compared with the `UE.csv` reference.
 
 ---
 
 ## Algorithm summary
 
 1. **OD integerization** — round continuous OD demands to integers (strategies S1–S3, S2B).
-2. **K-Trees generation** — per origin: tree 0 = Dijkstra on current costs; trees 1..K-1 = Dijkstra on Gumbel-perturbed costs with `σ = 1/θ`. Centroid nodes excluded from through-routing. K trees built in parallel.
-3. **Cost filter** — candidate paths with cost exceeding a piecewise threshold of the shortest-path cost are dropped (tighter for long trips, looser for short ones).
-4. **Saturation-aware theta** — mean v/c on the shortest path scales θ per OD: low saturation concentrates flow on the fastest route; high saturation spreads it across alternatives.
-5. **Path-Size Logit** — utility `V_k = −θ·c_k + ln(PS_k)` where `PS_k` corrects for path overlap. Overlap-index filter enforces diversity.
-6. **Expected loading iteration** — smooth fractional flows; update BPR travel times; cached OD path sets avoid repeated rebuilds on stable iterations, and a short plateau detector trims low-yield tail iterations.
-7. **Final integer loading** — multinomial sample each OD's integer demand across its path set; accumulate integer link flows.
+2. **Auto-theta calibration** — when `--theta auto`, sample OD shortest-path costs and set `θ = 0.5772 · median / std`, clamped to `[2.0, 20.0]`. The 2.0 floor keeps the Logit scale `σ = 1/θ ≤ 0.5` tight so stochastic equilibrium stays close to UE (matching the Python reference default).
+3. **K-Trees generation** — per origin: tree 0 = Dijkstra on current costs; trees 1..K-1 = Dijkstra on Gumbel-perturbed costs with `σ = 1/θ`. Centroid nodes excluded from through-routing. K trees built in parallel.
+4. **Cost filter** — candidate paths with cost exceeding a piecewise threshold of the shortest-path cost are dropped (tighter for long trips, looser for short ones).
+5. **Saturation-aware theta** — mean v/c on the shortest path scales θ per OD: low saturation concentrates flow on the fastest route; high saturation spreads it across alternatives.
+6. **Path-Size Logit** — utility `V_k = −θ·c_k + ln(PS_k)` where `PS_k` corrects for path overlap. Overlap-index filter enforces diversity.
+7. **Expected loading iteration (fractional MSA)** — load expected flows `y_n = demand · probability` per OD; update `f_{n+1} = f_n + (1/(n+1))·(y_n − f_n)`; update BPR. Cached OD path sets avoid repeated rebuilds on stable iterations, and a plateau detector trims low-yield tail iterations.
+8. **Final integer loading (integer MSA)** — seeded from the relaxed fractional equilibrium, run `final_smoothing_iters` integer multinomial samplings; MSA-average them (step `1/(iter+2)`, treating the seed as a 0th observation). The averaged flow is reported as the final solution; the last realization's integer counts feed `turn_movements.csv` and `path_records.csv`. MSA averaging cancels the convex-BPR (Jensen) bias that a single integer realization otherwise induces on congested links.
 
 See [CLAUDE.md](CLAUDE.md) for full algorithmic context.
 
@@ -130,7 +136,7 @@ See [CLAUDE.md](CLAUDE.md) for full algorithmic context.
 ./build/iita_tests.exe
 ```
 
-Covers: TNTP parsing, OD integerization, Logit / PSL, Dijkstra / centroid constraints, flow conservation, path count limits, RNG / multinomial correctness.
+Covers: TNTP parsing, OD integerization, Logit / PSL, Dijkstra / centroid constraints, flow conservation, path count limits, RNG / multinomial correctness (26 core tests).
 
 ---
 
