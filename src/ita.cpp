@@ -21,9 +21,10 @@
 namespace iita {
 namespace {
 
-struct OdChoiceData {
+struct CachedOdPaths {
     PathSet path_set;
-    std::vector<double> probs;
+    double shortest_cost = std::numeric_limits<double>::infinity();
+    int last_refresh_iter = -1;
 };
 
 struct TurnKey {
@@ -62,6 +63,67 @@ int decide_target_path_count(std::int64_t demand) {
         return 12;
     }
     return 19;
+}
+
+constexpr std::size_t kMaxCachedNonzeroOds = 100000;
+constexpr std::size_t kMaxCachedLinks = 10000;
+constexpr int kPathCacheWarmupIters = 8;
+constexpr int kPathCacheRefreshPeriod = 3;
+constexpr double kPathCacheShortestCostRelTol = 0.03;
+constexpr int kPlateauWindow = 6;
+constexpr int kPlateauMinIters = 15;
+constexpr double kPlateauTsttSpanRel = 1e-4;
+constexpr double kPlateauFlowLinfRel = 1e-3;
+
+double shortest_path_cost(const ShortestPathTree& tree, int destination) {
+    if (destination <= 0 || static_cast<std::size_t>(destination) >= tree.dist.size()) {
+        return std::numeric_limits<double>::infinity();
+    }
+    return tree.dist[static_cast<std::size_t>(destination)];
+}
+
+bool should_enable_path_cache(const Network& network, std::size_t nonzero_od_count) {
+    return nonzero_od_count > 0 &&
+           nonzero_od_count <= kMaxCachedNonzeroOds &&
+           network.links.size() <= kMaxCachedLinks;
+}
+
+bool should_refresh_cached_paths(
+    const CachedOdPaths& cache,
+    double current_shortest_cost,
+    int iter_idx) {
+    if (cache.path_set.empty() ||
+        !std::isfinite(cache.shortest_cost) ||
+        cache.last_refresh_iter < 0) {
+        return true;
+    }
+    if (!std::isfinite(current_shortest_cost) || current_shortest_cost <= 0.0) {
+        return true;
+    }
+    if (iter_idx < kPathCacheWarmupIters) {
+        return true;
+    }
+    if (iter_idx - cache.last_refresh_iter >= kPathCacheRefreshPeriod) {
+        return true;
+    }
+    const double rel_gap =
+        std::abs(current_shortest_cost - cache.shortest_cost) /
+        std::max(1.0, std::abs(cache.shortest_cost));
+    return rel_gap > kPathCacheShortestCostRelTol;
+}
+
+void refresh_path_costs(PathSet& path_set, const std::vector<double>& link_costs) {
+    for (auto& path : path_set) {
+        double cost = 0.0;
+        for (int link_index : path.link_indices) {
+            cost += link_costs[static_cast<std::size_t>(link_index)];
+        }
+        path.cost = cost;
+        path.assigned_flow = 0;
+    }
+    std::sort(path_set.begin(), path_set.end(), [](const PathAlternative& a, const PathAlternative& b) {
+        return a.cost < b.cost;
+    });
 }
 
 // Build K perturbed link-cost vectors once per iteration, shared across all
@@ -118,38 +180,28 @@ void build_shared_link_costs(
     }
 }
 
-OdChoiceData build_od_choice_data(
+void compute_od_choice_probabilities(
     const Network& network,
-    int origin,
-    int destination,
-    std::int64_t demand,
-    const std::vector<ShortestPathTree>& trees,
+    PathSet& path_set,
     const std::vector<double>& link_costs,
-    const AssignmentOptions& options) {
-    OdChoiceData data;
-    const int target_path_count = std::min(decide_target_path_count(demand), options.max_k_paths);
-    data.path_set = build_path_set(
-        network,
-        origin,
-        destination,
-        trees,
-        link_costs,
-        options.use_psl,
-        options.overlap_threshold,
-        target_path_count);
-    if (data.path_set.empty()) {
-        return data;
+    const AssignmentOptions& options,
+    std::vector<double>& probs_out) {
+    if (path_set.empty()) {
+        probs_out.clear();
+        return;
     }
 
+    refresh_path_costs(path_set, link_costs);
+
     // Thread-local scratch: path_links_scratch holds pointers into
-    // data.path_set — no vector<int> copy per path.
+    // `path_set` — no vector<int> copy per path.
     thread_local std::vector<double> costs_scratch;
     thread_local std::vector<const std::vector<int>*> path_links_scratch;
     costs_scratch.clear();
     path_links_scratch.clear();
-    costs_scratch.reserve(data.path_set.size());
-    path_links_scratch.reserve(data.path_set.size());
-    for (const auto& path : data.path_set) {
+    costs_scratch.reserve(path_set.size());
+    path_links_scratch.reserve(path_set.size());
+    for (const auto& path : path_set) {
         costs_scratch.push_back(path.cost);
         path_links_scratch.push_back(&path.link_indices);
     }
@@ -162,7 +214,7 @@ OdChoiceData build_od_choice_data(
     // flow on the fastest route; high saturation spreads it across alternatives.
     double vc_sum = 0.0;
     int vc_count = 0;
-    for (int link_index : data.path_set.front().link_indices) {
+    for (int link_index : path_set.front().link_indices) {
         const Link& link = network.links[static_cast<std::size_t>(link_index)];
         if (link.capacity > 0.0) {
             vc_sum += link.flow / link.capacity;
@@ -172,23 +224,30 @@ OdChoiceData build_od_choice_data(
     const double avg_vc = vc_count > 0 ? vc_sum / static_cast<double>(vc_count) : 0.0;
     const double sat_scale = std::max(0.7, std::min(1.4, 1.4 - 0.5 * avg_vc));
     theta_od *= sat_scale;
-    if (options.use_psl && data.path_set.size() > 1) {
+    if (options.use_psl && path_set.size() > 1) {
         const auto ps = compute_path_size_factors(path_links_scratch, costs_scratch, link_costs);
-        data.probs = psl_logit_probability(costs_scratch, ps, theta_od);
+        probs_out = psl_logit_probability(costs_scratch, ps, theta_od);
+        for (std::size_t p = 0; p < path_set.size(); ++p) {
+            path_set[p].utility =
+                -theta_od * path_set[p].cost + std::log(std::max(ps[p], 1e-10));
+        }
     } else {
-        data.probs = logit_probability(costs_scratch, theta_od);
+        probs_out = logit_probability(costs_scratch, theta_od);
+        for (auto& path : path_set) {
+            path.utility = -theta_od * path.cost;
+        }
     }
 
-    for (std::size_t p = 0; p < data.path_set.size(); ++p) {
-        data.path_set[p].probability = data.probs[p];
+    for (std::size_t p = 0; p < path_set.size(); ++p) {
+        path_set[p].probability = probs_out[p];
     }
-    return data;
 }
 
 std::vector<double> run_expected_loading_iteration(
     const Network& network,
     const std::vector<std::vector<std::int64_t>>& int_od,
     const std::vector<std::vector<int>>& od_nonzero,
+    std::vector<std::vector<CachedOdPaths>>* choice_cache,
     const AssignmentOptions& options,
     int iter_idx,
     std::vector<std::vector<double>>& shared_costs_k_buf) {
@@ -206,6 +265,7 @@ std::vector<double> run_expected_loading_iteration(
     #endif
     {
         std::vector<double> local_flows(n_links, 0.0);
+        std::vector<double> probs_scratch;
 
         std::vector<ShortestPathTree> trees(static_cast<std::size_t>(k_total));
 
@@ -225,19 +285,56 @@ std::vector<double> run_expected_loading_iteration(
                 build_shortest_path_tree(network, origin, shared_costs_k[k], trees[k]);
             }
 
-            for (int destination : dests) {
+            auto* origin_cache = choice_cache != nullptr ? &(*choice_cache)[origin] : nullptr;
+            for (std::size_t dest_idx = 0; dest_idx < dests.size(); ++dest_idx) {
+                const int destination = dests[dest_idx];
                 const std::int64_t demand = int_od[origin][destination];
+                PathSet uncached_paths;
+                PathSet* paths = &uncached_paths;
 
-                const auto choice = build_od_choice_data(
-                    network, origin, destination, demand, trees, link_costs, options);
-                if (choice.path_set.empty()) {
+                if (origin_cache != nullptr) {
+                    CachedOdPaths& cache = (*origin_cache)[dest_idx];
+                    const double current_shortest_cost =
+                        shortest_path_cost(trees.front(), destination);
+                    if (should_refresh_cached_paths(cache, current_shortest_cost, iter_idx)) {
+                        const int target_path_count =
+                            std::min(decide_target_path_count(demand), options.max_k_paths);
+                        cache.path_set = build_path_set(
+                            network,
+                            origin,
+                            destination,
+                            trees,
+                            link_costs,
+                            options.use_psl,
+                            options.overlap_threshold,
+                            target_path_count);
+                        cache.shortest_cost = current_shortest_cost;
+                        cache.last_refresh_iter = iter_idx;
+                    }
+                    paths = &cache.path_set;
+                } else {
+                    const int target_path_count =
+                        std::min(decide_target_path_count(demand), options.max_k_paths);
+                    uncached_paths = build_path_set(
+                        network,
+                        origin,
+                        destination,
+                        trees,
+                        link_costs,
+                        options.use_psl,
+                        options.overlap_threshold,
+                        target_path_count);
+                }
+
+                compute_od_choice_probabilities(network, *paths, link_costs, options, probs_scratch);
+                if (paths->empty()) {
                     continue;
                 }
 
-                for (std::size_t p = 0; p < choice.path_set.size(); ++p) {
+                for (std::size_t p = 0; p < paths->size(); ++p) {
                     const double expected_count =
-                        static_cast<double>(demand) * choice.probs[p];
-                    for (int link_index : choice.path_set[p].link_indices) {
+                        static_cast<double>(demand) * probs_scratch[p];
+                    for (int link_index : (*paths)[p].link_indices) {
                         local_flows[static_cast<std::size_t>(link_index)] += expected_count;
                     }
                 }
@@ -281,6 +378,7 @@ AssignmentResult run_final_integer_loading(
     #endif
     {
         std::vector<double> local_flows(n_links, 0.0);
+        std::vector<double> probs_scratch;
         std::int64_t local_assigned = 0;
         std::vector<std::string> local_records;
         std::unordered_map<TurnKey, std::int64_t, TurnKeyHash> local_turns;
@@ -315,42 +413,52 @@ AssignmentResult run_final_integer_loading(
             for (int destination : dests) {
                 const std::int64_t demand = int_od[origin][destination];
 
-                auto choice = build_od_choice_data(
-                    network, origin, destination, demand, trees, link_costs, options);
-                if (choice.path_set.empty()) {
+                const int target_path_count =
+                    std::min(decide_target_path_count(demand), options.max_k_paths);
+                PathSet path_set = build_path_set(
+                    network,
+                    origin,
+                    destination,
+                    trees,
+                    link_costs,
+                    options.use_psl,
+                    options.overlap_threshold,
+                    target_path_count);
+                compute_od_choice_probabilities(network, path_set, link_costs, options, probs_scratch);
+                if (path_set.empty()) {
                     continue;
                 }
 
                 // Multinomial sampling: one call per OD pair instead of
                 // `demand` per-vehicle categorical draws.  O(K) vs O(demand*K).
-                sample_multinomial(rng, demand, choice.probs, counts_buf);
-                for (std::size_t p = 0; p < choice.path_set.size(); ++p) {
+                sample_multinomial(rng, demand, probs_scratch, counts_buf);
+                for (std::size_t p = 0; p < path_set.size(); ++p) {
                     const std::int64_t c = counts_buf[p];
                     if (c <= 0) {
                         continue;
                     }
                     local_assigned += c;
-                    choice.path_set[p].assigned_flow = c;
+                    path_set[p].assigned_flow = c;
                     const double c_d = static_cast<double>(c);
-                    for (int link_index : choice.path_set[p].link_indices) {
+                    for (int link_index : path_set[p].link_indices) {
                         local_flows[static_cast<std::size_t>(link_index)] += c_d;
                     }
-                    const auto& path_links = choice.path_set[p].link_indices;
+                    const auto& path_links = path_set[p].link_indices;
                     for (std::size_t idx = 1; idx < path_links.size(); ++idx) {
                         local_turns[{path_links[idx - 1], path_links[idx]}] += c;
                     }
                 }
 
                 if (options.capture_paths) {
-                    for (std::size_t p = 0; p < choice.path_set.size(); ++p) {
-                        if (choice.path_set[p].assigned_flow <= 0) {
+                    for (std::size_t p = 0; p < path_set.size(); ++p) {
+                        if (path_set[p].assigned_flow <= 0) {
                             continue;
                         }
                         std::ostringstream oss;
                         oss << origin << ',' << destination << ',' << p << ','
-                            << choice.path_set[p].assigned_flow << ',' << choice.path_set[p].probability << ','
-                            << choice.path_set[p].cost << ',' << choice.path_set[p].link_indices.size();
-                        for (int link_index : choice.path_set[p].link_indices) {
+                            << path_set[p].assigned_flow << ',' << path_set[p].probability << ','
+                            << path_set[p].cost << ',' << path_set[p].link_indices.size();
+                        for (int link_index : path_set[p].link_indices) {
                             const Link& link = network.links[static_cast<std::size_t>(link_index)];
                             oss << ',' << link.tail << "->" << link.head;
                         }
@@ -522,10 +630,27 @@ AssignmentResult run_integer_assignment(
     double prev_tstt = 0.0;
     const auto expected_start = Clock::now();
     std::vector<std::vector<double>> shared_costs_k_buf;
+    std::size_t nonzero_od_count = 0;
+    for (const auto& dests : od_nonzero) {
+        nonzero_od_count += dests.size();
+    }
+    std::vector<std::vector<CachedOdPaths>> choice_cache;
+    if (should_enable_path_cache(network, nonzero_od_count)) {
+        choice_cache.resize(od_nonzero.size());
+        for (int origin = 1; origin < static_cast<int>(od_nonzero.size()); ++origin) {
+            choice_cache[origin].resize(od_nonzero[origin].size());
+        }
+    }
     for (int iter = 0; iter < resolved.max_iters; ++iter) {
         const std::vector<double> expected_flows =
             run_expected_loading_iteration(
-                network, int_od, od_nonzero, resolved, iter, shared_costs_k_buf);
+                network,
+                int_od,
+                od_nonzero,
+                choice_cache.empty() ? nullptr : &choice_cache,
+                resolved,
+                iter,
+                shared_costs_k_buf);
 
         const double alpha = 1.0 / static_cast<double>(iter + 1);
         double flow_l1 = 0.0;
@@ -549,6 +674,27 @@ AssignmentResult run_integer_assignment(
 
         if (iter > 0 && vht_gap < resolved.vht_gap) {
             break;
+        }
+        if (resolved.vht_gap < kPlateauTsttSpanRel &&
+            result.iterations.size() >= static_cast<std::size_t>(kPlateauWindow) &&
+            iter + 1 >= kPlateauMinIters) {
+            const auto window_begin = result.iterations.end() - kPlateauWindow;
+            double min_tstt = std::numeric_limits<double>::infinity();
+            double max_tstt = 0.0;
+            double max_flow_linf = 0.0;
+            for (auto it = window_begin; it != result.iterations.end(); ++it) {
+                min_tstt = std::min(min_tstt, it->tstt);
+                max_tstt = std::max(max_tstt, it->tstt);
+                max_flow_linf = std::max(max_flow_linf, it->flow_linf);
+            }
+            const double tstt_span_rel =
+                (max_tstt - min_tstt) / std::max(1.0, std::abs(max_tstt));
+            const double flow_linf_rel =
+                max_flow_linf / static_cast<double>(std::max<std::int64_t>(1, total_demand));
+            if (tstt_span_rel < kPlateauTsttSpanRel &&
+                flow_linf_rel < kPlateauFlowLinfRel) {
+                break;
+            }
         }
     }
     result.expected_loading_seconds =

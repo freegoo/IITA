@@ -69,7 +69,7 @@ int main(int argc, char** argv) {
         options.adaptive_theta = has_flag(argc, argv, "--adaptive-theta");
         options.max_iters = std::stoi(arg_value(argc, argv, "--max-iters", "200"));
         options.vht_gap = std::stod(
-            arg_value(argc, argv, "--vht-gap", arg_value(argc, argv, "--flow-gap", "1e-6")));
+            arg_value(argc, argv, "--vht-gap", arg_value(argc, argv, "--flow-gap", "1e-4")));
         options.seed = seed;
         options.capture_paths = has_flag(argc, argv, "--capture-paths");
 

@@ -1,6 +1,6 @@
 # Workplan — 基于当前代码的实施清单
 
-> 当前版本：**iita-1.0b**（2026-04-17）
+> 当前版本：**iita-1.2a**（2026-04-17）
 
 ## 1. 当前目标
 
@@ -12,6 +12,8 @@
 - [x] 把当前实现补齐为"可稳定复现、测试更完整、文档更一致"的版本。
 - [x] 补充饱和度感知路径选择偏好与分段代价过滤规则。
 - [x] Release 模式 + 代码级性能优化，Anaheim 5.6× / Chicago-Sketch 2.7× 提速。
+- [x] 预期装载阶段路径缓存 + 平台期提前停止，减少迭代次数和总耗时。
+- [x] 修复 Chicago-Sketch 输入数据：centroid connector 的 `fftt`、`FIRST THRU NODE` 与 intrazonal trips。
 
 ## 2. 项目骨架状态
 
@@ -45,7 +47,7 @@
 - [x] `rng.hpp / rng.cpp`
   已实现 Gumbel（inline 53-bit 直接采样）、分类抽样和 multinomial 抽样。
 - [x] `ita.hpp / ita.cpp`
-  已实现整数分配主循环、饱和度感知 theta 缩放、收敛判据、最终整数装载、路径审计记录。
+  已实现整数分配主循环、饱和度感知 theta 缩放、收敛判据、OD 路径缓存、平台期提前停止、最终整数装载、路径审计记录。
 - [x] `evaluation.hpp / evaluation.cpp`
   已实现误差统计以及 `flows.csv`、`relaxed_flows.csv`、`metrics.json`、`report.md`、`path_records.csv` 输出。
 
@@ -62,6 +64,9 @@
 - [x] 支持 OpenMP 并行（按 origin 并行执行主循环；K 棵扰动树并行生成）。
 - [x] 饱和度感知 theta 缩放：低饱和 OD 集中于最短路，高饱和 OD 分散到备选路径。
 - [x] 分段代价比过滤：按最优路径成本 t0 的区间动态设定上限系数。
+- [x] OD 路径缓存：稳定迭代中复用候选路径集，仅在最短路成本明显变化时刷新。
+- [x] 平台期提前停止：在严格 VHT gap 之外，按 TSTT / flow 变化窗口识别低收益尾部迭代。
+- [x] Chicago-Sketch 数据修复：connector `fftt` 改为正值，`FIRST THRU NODE=388`，对角线 trips 清零。
 
 ## 5. 当前实现与原始设想的差异
 
@@ -93,6 +98,7 @@
 - [x] 增加车辆守恒验证。
 - [x] 补全高价值单测（PSL、RNG/multinomial、K-Trees、integerization）。
 - [x] 复核并补齐 `report.md` / `metrics.json` 中指标字段。
+- [x] 默认 `vht_gap` 调整为 `1e-4`，与当前收敛/性能权衡一致。
 - [ ] 输出文件内容端到端测试（验证 flows.csv / metrics.json 格式和数值范围）。
 - [ ] Chicago-Sketch / Anaheim 固定 seed 端到端回归测试。
 
@@ -104,6 +110,8 @@
 - [x] P2：加载阶段 validate_network 覆盖全部基准数据集。
 - [x] P2：分段代价过滤 + 饱和度感知 theta 缩放。
 - [x] P3：Release 模式优化（-O3 -march=native）+ 代码级性能优化。
+- [x] P3：路径缓存 + 平台期提前停止，压缩预期装载阶段迭代长尾。
+- [x] P3：修复 Chicago-Sketch 输入数据与赋值模型不一致问题。
 - [ ] P3：输出文件内容端到端测试。
 
 ## 9. 里程碑更新
@@ -116,3 +124,5 @@
 - [x] M6：算法优化——分段代价过滤 + 饱和度感知路径选择（ITA 1.0b）。
 - [x] M7：性能优化——Release 构建 + inline Gumbel + 并行 K 树生成 + PSL mark-array。
   Anaheim 1.07s → 0.19s；Chicago-Sketch 17.3s → 6.4s。
+- [x] M8：IITA 1.2a——默认 `vht_gap=1e-4`、路径缓存与平台期停止、Chicago-Sketch 数据修复。
+  当前默认参数实测：Anaheim 5 次迭代 / 0.06s；Chicago-Sketch 23 次迭代 / 1.86s。

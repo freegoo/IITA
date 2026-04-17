@@ -30,7 +30,7 @@ struct AssignmentOptions {
     bool use_psl = true;
     double overlap_threshold = 0.95;
     int max_iters = 200;
-    double vht_gap = 1e-6;
+    double vht_gap = 1e-4;
     std::uint64_t seed = 42;
     bool capture_paths = true;
     // Name of the OD integerization strategy used before this assignment run.

@@ -1,6 +1,6 @@
 # IITA — Integer (Iterative) Traffic Assignment
 
-> Version **iita-1.0b** · C++17 · CMake · Windows / Linux
+> Version **iita-1.2a** · C++17 · CMake · Windows / Linux
 
 A research implementation of Integer Traffic Assignment on standard [TNTP](https://github.com/bstabler/TransportationNetworks) benchmark networks. The algorithm distributes OD demand as discrete integer vehicles via K-Trees path generation, Logit / Path-Size-Logit route choice, and multinomial sampling, iterated until VHT gap convergence.
 
@@ -66,7 +66,7 @@ iita.exe --dataset <path> [options]
 | `--adaptive-theta` | off | Enable per-OD adaptive theta scaling |
 | `--max-k <n>` | `19` | Max candidate paths per OD |
 | `--max-iters <n>` | `200` | Max assignment iterations |
-| `--vht-gap <v>` | `1e-6` | VHT convergence threshold |
+| `--vht-gap <v>` | `1e-4` | VHT convergence threshold |
 | `--integerize <S1\|S2\|S2B\|S3>` | `S2B` | OD integerization strategy |
 | `--seed <n>` | `42` | RNG seed |
 | `--capture-paths` | off | Write `path_records.csv` (large on big networks) |
@@ -100,12 +100,12 @@ Each run writes to the specified `--out` directory:
 
 ## Benchmark results
 
-Results at default settings (`--theta auto`, `--max-k 19`, `--max-iters 200`, Release build):
+Results at current default settings (`--theta auto`, `--max-k 19`, `--max-iters 200`, `--vht-gap 1e-4`, Release build):
 
 | Dataset | Vehicles | SUE RMSE | SUE MAPE | UE RMSE | Time |
 | ------- | -------- | -------- | -------- | ------- | ---- |
-| Anaheim | 104,697 | 396 | 2.5% | 1,750 | 0.19 s |
-| Chicago-Sketch | 1,137,487 | 823 | 0.23% | 334 | 6.4 s |
+| Anaheim | 104,697 | 398 | 2.51% | 1,749 | 0.06 s |
+| Chicago-Sketch | 1,137,495 | 827 | 0.22% | 328 | 1.86 s |
 | chicago-regional | — | — | — | — | ~10 min |
 
 ---
@@ -117,7 +117,7 @@ Results at default settings (`--theta auto`, `--max-k 19`, `--max-iters 200`, Re
 3. **Cost filter** — candidate paths with cost exceeding a piecewise threshold of the shortest-path cost are dropped (tighter for long trips, looser for short ones).
 4. **Saturation-aware theta** — mean v/c on the shortest path scales θ per OD: low saturation concentrates flow on the fastest route; high saturation spreads it across alternatives.
 5. **Path-Size Logit** — utility `V_k = −θ·c_k + ln(PS_k)` where `PS_k` corrects for path overlap. Overlap-index filter enforces diversity.
-6. **Expected loading iteration** — smooth fractional flows; update BPR travel times; repeat until VHT gap < threshold.
+6. **Expected loading iteration** — smooth fractional flows; update BPR travel times; cached OD path sets avoid repeated rebuilds on stable iterations, and a short plateau detector trims low-yield tail iterations.
 7. **Final integer loading** — multinomial sample each OD's integer demand across its path set; accumulate integer link flows.
 
 See [CLAUDE.md](CLAUDE.md) for full algorithmic context.
@@ -141,5 +141,10 @@ All networks follow the [Bar-Gera TNTP format](https://github.com/bstabler/Trans
 - `UE.csv` — User Equilibrium link flows (deterministic reference)
 - `SUE.csv` — Stochastic UE link flows (stochastic reference)
 - `*_flow.tntp` — Bar-Gera canonical flows (where available)
+
+Chicago-Sketch notes:
+
+- `ChicagoSketch_net.tntp` has been normalised so centroid connectors use positive free-flow time from `ChicagoSketch_flow.tntp`, and `<FIRST THRU NODE>` is set to `388`.
+- `ChicagoSketch_trips.tntp` has intrazonal (`origin == destination`) demand zeroed so total demand matches the assignment model, which routes only interzonal trips.
 
 See [Datasets/chicago-regional/README.md](Datasets/chicago-regional/README.md) for known data issues in the large network.
