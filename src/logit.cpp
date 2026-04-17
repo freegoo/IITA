@@ -2,7 +2,6 @@
 
 #include <cmath>
 #include <limits>
-#include <unordered_map>
 
 namespace iita {
 
@@ -52,26 +51,56 @@ std::vector<double> psl_logit_probability(
 }
 
 std::vector<double> compute_path_size_factors(
-    const std::vector<std::vector<int>>& paths,
+    const std::vector<const std::vector<int>*>& paths,
     const std::vector<double>& costs,
     const std::vector<double>& link_costs) {
-    std::unordered_map<int, int> counts;
-    for (const auto& path : paths) {
-        for (int link_index : path) {
-            ++counts[link_index];
+    // Thread-local dense count array; `touched` lets us reset only visited
+    // entries in O(sum|path_i|) rather than a full O(n_links) clear.
+    thread_local std::vector<int> link_counts;
+    if (link_counts.size() < link_costs.size()) {
+        link_counts.assign(link_costs.size(), 0);
+    }
+    thread_local std::vector<int> touched;
+    touched.clear();
+
+    for (const auto* path : paths) {
+        for (int link_index : *path) {
+            const std::size_t idx = static_cast<std::size_t>(link_index);
+            if (link_counts[idx] == 0) {
+                touched.push_back(link_index);
+            }
+            ++link_counts[idx];
         }
     }
+
     std::vector<double> ps(paths.size(), 1.0);
     for (std::size_t i = 0; i < paths.size(); ++i) {
         double value = 0.0;
         const double denom = std::max(costs[i], 1e-9);
-        for (int link_index : paths[i]) {
-            value += (link_costs[static_cast<std::size_t>(link_index)] / denom) /
-                     static_cast<double>(counts[link_index]);
+        for (int link_index : *paths[i]) {
+            const std::size_t idx = static_cast<std::size_t>(link_index);
+            value += (link_costs[idx] / denom) /
+                     static_cast<double>(link_counts[idx]);
         }
         ps[i] = std::max(value, 1e-10);
     }
+
+    for (int link_index : touched) {
+        link_counts[static_cast<std::size_t>(link_index)] = 0;
+    }
     return ps;
+}
+
+std::vector<double> compute_path_size_factors(
+    const std::vector<std::vector<int>>& paths,
+    const std::vector<double>& costs,
+    const std::vector<double>& link_costs) {
+    std::vector<const std::vector<int>*> ptrs;
+    ptrs.reserve(paths.size());
+    for (const auto& p : paths) {
+        ptrs.push_back(&p);
+    }
+    return compute_path_size_factors(ptrs, costs, link_costs);
 }
 
 double adaptive_theta(double shortest_cost, double scale) {

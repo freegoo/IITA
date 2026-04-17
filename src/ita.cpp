@@ -64,43 +64,58 @@ int decide_target_path_count(std::int64_t demand) {
     return 19;
 }
 
-// Build K perturbed link-cost vectors once per iteration, shared across
-// ALL origins.  This matches the link-based Logit interpretation used in
-// the Python scipy reference path and avoids re-sampling Gumbel for every
-// origin (which was the single largest overhead in the previous code).
-std::vector<std::vector<double>> build_shared_link_costs(
+// Build K perturbed link-cost vectors once per iteration, shared across all
+// origins.  `costs_k` is an out-parameter to reuse storage across iterations.
+// K-1 perturbation passes are parallel; per-k RNG seeds keep results
+// reproducible regardless of thread scheduling.
+void build_shared_link_costs(
     const Network& network,
     int k_total,
     double theta,
     std::uint64_t base_seed,
-    int iter_idx) {
-    std::vector<std::vector<double>> costs_k;
-    costs_k.reserve(static_cast<std::size_t>(k_total));
-
-    std::vector<double> base;
-    base.reserve(network.links.size());
-    for (const Link& link : network.links) {
-        base.push_back(link.travel_time);
+    int iter_idx,
+    std::vector<std::vector<double>>& costs_k) {
+    const std::size_t n_links = network.links.size();
+    if (costs_k.size() != static_cast<std::size_t>(k_total)) {
+        costs_k.assign(static_cast<std::size_t>(k_total), std::vector<double>());
     }
-    costs_k.push_back(base);  // tree 0: unperturbed
+
+    // Tree 0: unperturbed (copy of current link travel times).
+    std::vector<double>& base = costs_k[0];
+    if (base.size() != n_links) {
+        base.resize(n_links);
+    }
+    for (std::size_t j = 0; j < n_links; ++j) {
+        base[j] = network.links[j].travel_time;
+    }
+
+    if (k_total <= 1) {
+        return;
+    }
 
     const double sigma = 1.0 / std::max(theta, 1e-6);
-    // Deterministic per-iteration RNG so results are reproducible given
-    // `options.seed` irrespective of thread count.
-    std::mt19937_64 iter_rng(base_seed ^
-                             (static_cast<std::uint64_t>(iter_idx + 1) * 0xD1B54A32D192ED03ULL));
+    const std::uint64_t iter_mix =
+        base_seed ^ (static_cast<std::uint64_t>(iter_idx + 1) * 0xD1B54A32D192ED03ULL);
+
+    #if defined(IITA_HAS_OPENMP)
+    #pragma omp parallel for schedule(static)
+    #endif
     for (int k = 1; k < k_total; ++k) {
-        std::vector<double> perturbed = base;
-        for (std::size_t j = 0; j < perturbed.size(); ++j) {
+        std::vector<double>& perturbed = costs_k[static_cast<std::size_t>(k)];
+        if (perturbed.size() != n_links) {
+            perturbed.resize(n_links);
+        }
+        std::mt19937_64 k_rng(iter_mix ^
+                              (static_cast<std::uint64_t>(k) * 0x9E3779B97F4A7C15ULL));
+        for (std::size_t j = 0; j < n_links; ++j) {
             const double tt = base[j];
             if (tt <= 0.0) {
+                perturbed[j] = tt;
                 continue;
             }
-            perturbed[j] = std::max(tt + sample_gumbel(iter_rng, sigma * tt), 0.01 * tt);
+            perturbed[j] = std::max(tt + sample_gumbel(k_rng, sigma * tt), 0.01 * tt);
         }
-        costs_k.push_back(std::move(perturbed));
     }
-    return costs_k;
 }
 
 OdChoiceData build_od_choice_data(
@@ -126,22 +141,37 @@ OdChoiceData build_od_choice_data(
         return data;
     }
 
-    // Reuse small scratch vectors across OD pairs (per-thread via
-    // thread_local) to avoid repeated allocation for the K<=19 costs.
+    // Thread-local scratch: path_links_scratch holds pointers into
+    // data.path_set — no vector<int> copy per path.
     thread_local std::vector<double> costs_scratch;
-    thread_local std::vector<std::vector<int>> path_links_scratch;
+    thread_local std::vector<const std::vector<int>*> path_links_scratch;
     costs_scratch.clear();
     path_links_scratch.clear();
     costs_scratch.reserve(data.path_set.size());
     path_links_scratch.reserve(data.path_set.size());
     for (const auto& path : data.path_set) {
         costs_scratch.push_back(path.cost);
-        path_links_scratch.push_back(path.link_indices);
+        path_links_scratch.push_back(&path.link_indices);
     }
 
-    const double theta_od = options.adaptive_theta
-                                ? adaptive_theta(costs_scratch.front(), options.theta)
-                                : options.theta;
+    double theta_od = options.adaptive_theta
+                          ? adaptive_theta(costs_scratch.front(), options.theta)
+                          : options.theta;
+
+    // Scale theta by mean v/c on the shortest path: low saturation concentrates
+    // flow on the fastest route; high saturation spreads it across alternatives.
+    double vc_sum = 0.0;
+    int vc_count = 0;
+    for (int link_index : data.path_set.front().link_indices) {
+        const Link& link = network.links[static_cast<std::size_t>(link_index)];
+        if (link.capacity > 0.0) {
+            vc_sum += link.flow / link.capacity;
+            ++vc_count;
+        }
+    }
+    const double avg_vc = vc_count > 0 ? vc_sum / static_cast<double>(vc_count) : 0.0;
+    const double sat_scale = std::max(0.7, std::min(1.4, 1.4 - 0.5 * avg_vc));
+    theta_od *= sat_scale;
     if (options.use_psl && data.path_set.size() > 1) {
         const auto ps = compute_path_size_factors(path_links_scratch, costs_scratch, link_costs);
         data.probs = psl_logit_probability(costs_scratch, ps, theta_od);
@@ -160,14 +190,15 @@ std::vector<double> run_expected_loading_iteration(
     const std::vector<std::vector<std::int64_t>>& int_od,
     const std::vector<std::vector<int>>& od_nonzero,
     const AssignmentOptions& options,
-    int iter_idx) {
+    int iter_idx,
+    std::vector<std::vector<double>>& shared_costs_k_buf) {
     const std::size_t n_links = network.links.size();
     std::vector<double> next_flows(n_links, 0.0);
 
-    // --- Shared per-iteration data (built once, read by all threads) ------
     const int k_total = std::max(1, std::min(options.max_k_paths, 19));
-    const std::vector<std::vector<double>> shared_costs_k =
-        build_shared_link_costs(network, k_total, options.theta, options.seed, iter_idx);
+    build_shared_link_costs(
+        network, k_total, options.theta, options.seed, iter_idx, shared_costs_k_buf);
+    const std::vector<std::vector<double>>& shared_costs_k = shared_costs_k_buf;
     const std::vector<double>& link_costs = shared_costs_k[0];
 
     #if defined(IITA_HAS_OPENMP)
@@ -176,8 +207,6 @@ std::vector<double> run_expected_loading_iteration(
     {
         std::vector<double> local_flows(n_links, 0.0);
 
-        // Thread-local SPT buffers: K reusable trees (out-param Dijkstra
-        // writes into these in place — zero allocation after first origin).
         std::vector<ShortestPathTree> trees(static_cast<std::size_t>(k_total));
 
         #if defined(IITA_HAS_OPENMP)
@@ -192,8 +221,6 @@ std::vector<double> run_expected_loading_iteration(
                 continue;
             }
 
-            // Build K SPTs from this origin using the shared perturbed
-            // cost vectors (no Gumbel re-sampling per origin).
             for (int k = 0; k < k_total; ++k) {
                 build_shortest_path_tree(network, origin, shared_costs_k[k], trees[k]);
             }
@@ -241,17 +268,12 @@ AssignmentResult run_final_integer_loading(
     std::vector<double> final_flows(n_links, 0.0);
     std::int64_t actual_assigned = 0;
 
-    // Shared per-pass data: one set of (perturbed) link-cost vectors
-    // consumed by every origin, matching the Python scipy reference.
     const int k_total = std::max(1, std::min(options.max_k_paths, 19));
-    const std::vector<std::vector<double>> shared_costs_k =
-        build_shared_link_costs(network, k_total, options.theta,
-                                options.seed ^ 0x9E3779B97F4A7C15ULL, 0);
+    std::vector<std::vector<double>> shared_costs_k;
+    build_shared_link_costs(network, k_total, options.theta,
+                            options.seed ^ 0x9E3779B97F4A7C15ULL, 0, shared_costs_k);
     const std::vector<double>& link_costs = shared_costs_k[0];
 
-    // Turn-movement index: maps TurnKey → index into result.turn_movements.
-    // Kept outside the parallel region and updated under the critical lock.
-    // O(1) lookup replaces the former O(n) linear scan of result.turn_movements.
     std::unordered_map<TurnKey, std::size_t, TurnKeyHash> turn_index;
 
     #if defined(IITA_HAS_OPENMP)
@@ -271,7 +293,6 @@ AssignmentResult run_final_integer_loading(
         std::mt19937_64 rng(options.seed ^ 0x9E3779B97F4A7C15ULL ^
                             static_cast<std::uint64_t>(tid + 1));
 
-        // Thread-local reusable SPT buffers and multinomial output.
         std::vector<ShortestPathTree> trees(static_cast<std::size_t>(k_total));
         std::vector<std::int64_t> counts_buf;
 
@@ -348,7 +369,6 @@ AssignmentResult run_final_integer_loading(
                 final_flows[i] += local_flows[i];
             }
             result.path_records.insert(result.path_records.end(), local_records.begin(), local_records.end());
-            // O(1) turn merge via hash-map index instead of O(n) linear scan.
             for (const auto& [key, flow] : local_turns) {
                 auto it = turn_index.find(key);
                 if (it != turn_index.end()) {
@@ -409,14 +429,12 @@ double compute_auto_theta(const Network& network, int n_sample) {
     }
     const int n_actual = std::min(num_zones, std::max(1, n_sample));
 
-    // Build unperturbed link costs (free-flow travel times at startup).
     std::vector<double> link_costs;
     link_costs.reserve(network.links.size());
     for (const Link& link : network.links) {
         link_costs.push_back(link.travel_time);
     }
 
-    // Evenly-spaced sample origins from [1, num_zones].
     std::vector<int> sample_origins;
     sample_origins.reserve(static_cast<std::size_t>(n_actual));
     for (int i = 0; i < n_actual; ++i) {
@@ -427,7 +445,6 @@ double compute_auto_theta(const Network& network, int n_sample) {
         std::unique(sample_origins.begin(), sample_origins.end()),
         sample_origins.end());
 
-    // Collect all sampled OD shortest-path costs.
     std::vector<double> od_costs;
     od_costs.reserve(
         static_cast<std::size_t>(sample_origins.size()) * static_cast<std::size_t>(num_zones));
@@ -451,11 +468,9 @@ double compute_auto_theta(const Network& network, int n_sample) {
         return 1.0;
     }
 
-    // Median OD cost.
     std::sort(od_costs.begin(), od_costs.end());
     const double median = od_costs[od_costs.size() / 2];
 
-    // Population std dev of OD costs.
     const double sum = std::accumulate(od_costs.begin(), od_costs.end(), 0.0);
     const double mean = sum / static_cast<double>(od_costs.size());
     double var = 0.0;
@@ -465,21 +480,8 @@ double compute_auto_theta(const Network& network, int n_sample) {
     var /= static_cast<double>(od_costs.size());
     const double std_dev = std::sqrt(std::max(var, 1e-9));
 
-    // theta = 0.5772 * median / std_dev
-    //
-    // Derivation: mean Gumbel perturbation on a path of cost T is
-    //   E[perturbation] = 0.5772 * sigma * T   (sigma = 1/theta)
-    // Setting E[perturbation at T=median] = std_dev gives a spread that
-    // is exactly calibrated to the network's OD-cost variability:
-    //   0.5772 * (1/theta) * median = std_dev
-    //   theta = 0.5772 * median / std_dev
-    //
-    // Effect on network scale:
-    //   - Small/compact networks (low std_dev relative to median, short OD
-    //     costs)  → higher theta → tighter Gumbel perturbation → paths
-    //     stay near optimal, fewer zero-UE-flow links picked up.
-    //   - Large/dispersed networks (high std_dev, many route alternatives)
-    //     → lower theta → more stochastic path diversity.
+    // Set sigma so E[Gumbel perturbation at T=median] == std_dev:
+    //   theta = 0.5772 * median / std_dev  (0.5772 ≈ Euler–Mascheroni constant)
     const double theta = 0.5772 * median / std_dev;
     return std::max(0.1, std::min(theta, 20.0));
 }
@@ -490,9 +492,6 @@ AssignmentResult run_integer_assignment(
     const AssignmentOptions& options) {
     using Clock = std::chrono::steady_clock;
 
-    // Resolve auto-theta: compute a network-scale-aware theta from sampled OD
-    // costs if requested, then work from a local resolved copy so the caller's
-    // options struct is not modified.
     AssignmentOptions resolved = options;
     if (options.auto_theta) {
         resolved.theta = compute_auto_theta(network, options.auto_theta_n_sample);
@@ -511,8 +510,6 @@ AssignmentResult run_integer_assignment(
         total_demand += std::accumulate(row.begin(), row.end(), std::int64_t{0});
     }
 
-    // Precompute non-zero OD destination lists once — avoids O(zones²)
-    // zero-scanning inside every iteration and every origin's inner loop.
     std::vector<std::vector<int>> od_nonzero(int_od.size());
     for (int o = 1; o < static_cast<int>(int_od.size()); ++o) {
         for (int d = 1; d < static_cast<int>(int_od[o].size()); ++d) {
@@ -524,9 +521,11 @@ AssignmentResult run_integer_assignment(
 
     double prev_tstt = 0.0;
     const auto expected_start = Clock::now();
+    std::vector<std::vector<double>> shared_costs_k_buf;
     for (int iter = 0; iter < resolved.max_iters; ++iter) {
         const std::vector<double> expected_flows =
-            run_expected_loading_iteration(network, int_od, od_nonzero, resolved, iter);
+            run_expected_loading_iteration(
+                network, int_od, od_nonzero, resolved, iter, shared_costs_k_buf);
 
         const double alpha = 1.0 / static_cast<double>(iter + 1);
         double flow_l1 = 0.0;

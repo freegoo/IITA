@@ -4,12 +4,6 @@
 
 namespace iita {
 
-double sample_gumbel(std::mt19937_64& rng, double scale) {
-    std::uniform_real_distribution<double> unif(1e-12, 1.0 - 1e-12);
-    const double u = unif(rng);
-    return -scale * std::log(-std::log(u));
-}
-
 int sample_categorical(std::mt19937_64& rng, const std::vector<double>& probs) {
     std::discrete_distribution<int> dist(probs.begin(), probs.end());
     return dist(rng);

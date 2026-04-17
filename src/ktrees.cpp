@@ -19,6 +19,26 @@ std::uint64_t hash_path(const std::vector<int>& path) {
     return h;
 }
 
+// Piecewise cost-ratio filter cutoff as a function of the optimal (shortest)
+// path's total cost t0.  Paths whose cost exceeds t0 * limit(t0) are dropped.
+//
+//   t0 <  30           : limit = 1.5
+//   30 <= t0 < 90      : limit = (15 + (t0 - 30) * 0.25 + t0) / t0
+//   t0 >= 90           : limit = (30 + t0) / t0
+//
+// Short trips get a generous 1.5× envelope; longer trips tighten toward 1.0×
+// because travellers on long corridors are less willing to accept large
+// percentage detours.  Continuous at t0 = 30 (1.5) and t0 = 90 (≈1.333).
+double path_cost_ratio_limit(double t0) {
+    if (t0 < 30.0) {
+        return 1.5;
+    }
+    if (t0 < 90.0) {
+        return (15.0 + (t0 - 30.0) * 0.25 + t0) / t0;
+    }
+    return (30.0 + t0) / t0;
+}
+
 // Jaccard overlap between two link-index paths.
 //
 // Short-path fast path (≤ LINEAR_THRESHOLD links each): nested linear scan
@@ -78,9 +98,8 @@ std::vector<ShortestPathTree> build_k_trees(
     int max_k,
     double theta,
     std::mt19937_64& rng) {
-    // Legacy entry point (now only used by external callers / tests).  The
-    // hot ITA loop bypasses this and manages shared perturbed cost vectors
-    // once per iteration — see run_expected_loading_iteration in ita.cpp.
+    // Used by external callers and tests.  The ITA hot loop calls
+    // build_shortest_path_tree directly with pre-built shared_costs_k.
     std::vector<double> base_costs;
     base_costs.reserve(network.links.size());
     for (const Link& link : network.links) {
@@ -153,11 +172,12 @@ PathSet build_path_set(
     PathSet filtered;
     filtered.reserve(static_cast<std::size_t>(capped_target));
     const double base_cost = std::max(paths.front().cost, 1e-9);
+    const double cost_limit = base_cost * path_cost_ratio_limit(base_cost);
     for (std::size_t i = 0; i < paths.size(); ++i) {
         if (static_cast<int>(filtered.size()) >= capped_target) {
             break;
         }
-        if (paths[i].cost > base_cost * 1.8 && !filtered.empty()) {
+        if (paths[i].cost > cost_limit && !filtered.empty()) {
             continue;
         }
         bool keep = true;
@@ -181,14 +201,14 @@ PathSet build_path_set(
     }
 
     if (use_psl && filtered.size() > 1) {
-        // Avoid the vector-of-vectors copy: compute_path_size_factors just
-        // needs the link sequences and costs.  We build small view-vectors.
-        std::vector<std::vector<int>> path_links;
-        std::vector<double> costs;
+        thread_local std::vector<const std::vector<int>*> path_links;
+        thread_local std::vector<double> costs;
+        path_links.clear();
+        costs.clear();
         path_links.reserve(filtered.size());
         costs.reserve(filtered.size());
         for (const auto& alt : filtered) {
-            path_links.push_back(alt.link_indices);
+            path_links.push_back(&alt.link_indices);
             costs.push_back(alt.cost);
         }
         const auto ps = compute_path_size_factors(path_links, costs, link_costs);
@@ -211,8 +231,8 @@ PathSet build_path_set(
     bool use_psl,
     double overlap_threshold,
     int target_path_count) {
-    // Legacy entry point: rebuilds link_costs internally.  Hot loop should
-    // prefer the overload above and reuse a shared link_costs vector.
+    // Convenience overload: builds link_costs from current travel times.
+    // Prefer the overload with an explicit link_costs arg in the hot loop.
     std::vector<double> link_costs;
     link_costs.reserve(network.links.size());
     for (const Link& link : network.links) {

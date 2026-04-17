@@ -5,9 +5,29 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Default to Release when the user didn't specify one.  The hot Dijkstra /
+# loading loops are ~3-5× faster when optimised, so Release should be the
+# default for everyone who isn't actively debugging.
+if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+# Aggressive optimisation for the hot kernels (Dijkstra, BPR update, loading).
+# -march=native gives the SIMD / BMI2 / etc on the target host without needing
+# to dispatch.  -ffast-math is avoided because the logit uses log/exp in ways
+# where loose math identities can hurt numerical stability.
+if (NOT MSVC)
+    set(IITA_RELEASE_FLAGS "-O3;-march=native;-funroll-loops;-fno-math-errno;-DNDEBUG")
+    add_compile_options("$<$<CONFIG:Release>:${IITA_RELEASE_FLAGS}>")
+    add_compile_options("$<$<CONFIG:RelWithDebInfo>:-O2;-march=native;-fno-math-errno;-DNDEBUG>")
+else()
+    add_compile_options("$<$<CONFIG:Release>:/O2;/GL;/DNDEBUG>")
+    add_link_options("$<$<CONFIG:Release>:/LTCG>")
+endif()
+
 option(IITA_ENABLE_OPENMP "Enable OpenMP parallelism" ON)
 
-set(IITA_VERSION_STRING "ITA 0.9e")
+set(IITA_VERSION_STRING "ITA 1.1a")
 set(IITA_FILE_VERSION "0.1.0.0")
 
 add_library(iita_core
