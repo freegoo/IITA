@@ -667,12 +667,10 @@ double compute_auto_theta(const Network& network, int n_sample) {
     // Set sigma so E[Gumbel perturbation at T=median] == std_dev:
     //   theta = 0.5772 * median / std_dev  (0.5772 ≈ Euler–Mascheroni constant)
     const double theta = 0.5772 * median / std_dev;
-    // Floor at 2.0: on large heterogeneous networks (e.g. chicago-regional)
-    // the median/std ratio drops below 2, which yields heavy Logit dispersion
-    // (SUE).  Pure IITA targets UE, so clamp σ = 1/θ ≤ 0.5 to keep perturbations
-    // tight.  The Python reference uses θ = 2.0 as its default for the same
-    // reason (see ref/itam_py/integer_assignment.py:894).
-    return std::max(2.0, std::min(theta, 20.0));
+    // Clamp to a broad safety range: avoid near-zero theta values that would
+    // explode Gumbel dispersion, while still letting auto-theta adapt below 2.0
+    // on networks whose OD cost spread suggests a looser route-choice scale.
+    return std::max(0.1, std::min(theta, 20.0));
 }
 
 AssignmentResult run_integer_assignment(

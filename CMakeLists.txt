@@ -27,7 +27,7 @@ endif()
 
 option(IITA_ENABLE_OPENMP "Enable OpenMP parallelism" ON)
 
-set(IITA_VERSION_STRING "ITA 1.2a")
+set(IITA_VERSION_STRING "ITA 1.4a")
 set(IITA_FILE_VERSION "0.1.0.0")
 
 add_library(iita_core

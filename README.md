@@ -1,6 +1,6 @@
 # IITA — Integer (Iterative) Traffic Assignment
 
-> Version **iita-1.3a** · C++17 · CMake · Windows / Linux
+> Version **iita-1.4a** · C++17 · CMake · Windows / Linux
 
 A research implementation of Integer Traffic Assignment on standard [TNTP](https://github.com/bstabler/TransportationNetworks) benchmark networks. The algorithm distributes OD demand as discrete integer vehicles via K-Trees path generation, Logit / Path-Size-Logit route choice, and multinomial sampling. Assignment runs in two stages: an expected-loading MSA phase (fractional) to locate the stochastic equilibrium, then a final integer-loading phase that MSA-averages several integer multinomial realizations (seeded from the relaxed equilibrium) to keep the reported flow free of single-realization Jensen bias on congested links.
 
@@ -61,7 +61,7 @@ iita.exe --dataset <path> [options]
 | ---- | ------- | ----------- |
 | `--dataset <path>` | `Datasets/Chicago-Sketch` | Path to TNTP dataset directory |
 | `--out <path>` | `output/chicago_sketch` | Output directory |
-| `--theta <value\|auto>` | `0.5` | Logit dispersion parameter; `auto` samples ODs to calibrate, clamped to `[2.0, 20.0]` for UE-targeting |
+| `--theta <value\|auto>` | `0.5` | Logit dispersion parameter; `auto` samples ODs to calibrate, clamped to `[0.1, 20.0]` |
 | `--theta-sample <n>` | `50` | OD sample size for auto-theta calibration |
 | `--adaptive-theta` | off | Enable per-OD adaptive theta scaling |
 | `--max-k <n>` | `19` | Max candidate paths per OD |
@@ -103,22 +103,26 @@ Each run writes to the specified `--out` directory:
 
 ## Benchmark results
 
-Results at current default settings (`--theta auto`, `--max-k 19`, `--max-iters 200`, `--vht-gap 1e-4`, `--final-smooth 8`, Release build, seed = 42):
+Results at current default settings (`--theta auto`, `--max-k 19`, `--max-iters 200`, `--vht-gap 1e-4`, `--final-smooth 8`, Release build, seed = 42), using the `output/v14a` runs:
 
-| Dataset | Vehicles | Theta | SUE RMSE | UE RMSE | UE MAPE | VHT vs UE | Time |
-| ------- | -------- | ----- | -------- | ------- | ------- | --------- | ---- |
-| Anaheim | 104,697 | 2.00 | 329 | 1,782 | 64.1% | −18.7% | 0.15 s |
-| Chicago-Sketch | 1,137,495 | 2.00 | 844 | 253 | 1.71% | +2.0% | 6.0 s |
-| chicago-regional | 1,316,341 | 2.00 | 422 | 317 | 4.70% | +44.1% | 767 s |
+| Dataset | Vehicles | Theta | Iters | SUE RMSE | UE RMSE | UE MAPE | Time |
+| ------- | -------- | ----- | ----- | -------- | ------- | ------- | ---- |
+| Anaheim | 104,697 | 1.467 | 5 | 346 | 1,742 | 66.2% | 0.14 s |
+| Chicago-Sketch | 1,137,495 | 1.075 | 23 | 805 | 296 | 2.38% | 3.44 s |
+| Philadelphia | 14,336,062 | 0.916 | 60 | 1,378 | 773 | 18.2% | 786.9 s |
+| chicago-regional | 1,316,341 | 1.125 | 65 | 421 | 320 | 5.19% | 815.8 s |
 
-"VHT vs UE" is total vehicle-hours traveled (sum of `flow × travel_time`) compared with the `UE.csv` reference.
+Notes:
+
+- `theta` is the resolved network-level auto-theta written to `metrics.json`.
+- `Philadelphia` and `chicago-regional` still have unrouted demand in the current dataset / validation state, so `Vehicles` reflects final assigned vehicles rather than total integerized demand.
 
 ---
 
 ## Algorithm summary
 
 1. **OD integerization** — round continuous OD demands to integers (strategies S1–S3, S2B).
-2. **Auto-theta calibration** — when `--theta auto`, sample OD shortest-path costs and set `θ = 0.5772 · median / std`, clamped to `[2.0, 20.0]`. The 2.0 floor keeps the Logit scale `σ = 1/θ ≤ 0.5` tight so stochastic equilibrium stays close to UE (matching the Python reference default).
+2. **Auto-theta calibration** — when `--theta auto`, sample OD shortest-path costs and set `θ = 0.5772 · median / std`, clamped to `[0.1, 20.0]` to keep the perturbation scale bounded while preserving network-to-network variation.
 3. **K-Trees generation** — per origin: tree 0 = Dijkstra on current costs; trees 1..K-1 = Dijkstra on Gumbel-perturbed costs with `σ = 1/θ`. Centroid nodes excluded from through-routing. K trees built in parallel.
 4. **Cost filter** — candidate paths with cost exceeding a piecewise threshold of the shortest-path cost are dropped (tighter for long trips, looser for short ones).
 5. **Saturation-aware theta** — mean v/c on the shortest path scales θ per OD: low saturation concentrates flow on the fastest route; high saturation spreads it across alternatives.

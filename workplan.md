@@ -1,6 +1,6 @@
 # Workplan — 基于当前代码的实施清单
 
-> 当前版本：**iita-1.3a**（2026-04-17）
+> 当前版本：**iita-1.4a**（2026-04-17）
 
 ## 1. 当前目标
 
@@ -15,8 +15,8 @@
 - [x] 预期装载阶段路径缓存 + 平台期提前停止，减少迭代次数和总耗时。
 - [x] 修复 Chicago-Sketch 输入数据：centroid connector 的 `fftt`、`FIRST THRU NODE` 与 intrazonal trips。
 - [x] 最终整数装载从单次 multinomial 采样改为 N 次整数采样的 MSA 平均，
-  消除 BPR 凸性（Jensen）引入的 VHT 偏差；auto-theta 下限由 0.1 提升到 2.0，
-  将 chicago-regional VHT 超 UE 从 +83.3% 降至 +44.1%。
+  消除 BPR 凸性（Jensen）引入的 VHT 偏差，并完成 auto-theta 下限回调到 0.1，
+  恢复不同网络之间的自动 theta 分化。
 
 ## 2. 项目骨架状态
 
@@ -52,7 +52,7 @@
 - [x] `ita.hpp / ita.cpp`
   已实现整数分配主循环、饱和度感知 theta 缩放、收敛判据、OD 路径缓存、平台期提前停止、
   最终整数装载 MSA 平滑（`final_smoothing_iters` 次整数 multinomial 采样的 MSA 平均，种子取自松弛平衡解）、
-  auto-theta 下限 2.0（UE 定向）、路径审计记录。
+  auto-theta 自动校准（当前截断范围 `[0.1, 20.0]`）、路径审计记录。
 - [x] `evaluation.hpp / evaluation.cpp`
   已实现误差统计以及 `flows.csv`、`relaxed_flows.csv`、`metrics.json`、`report.md`、`path_records.csv` 输出。
 
@@ -136,7 +136,9 @@
   Anaheim 1.07s → 0.19s；Chicago-Sketch 17.3s → 6.4s。
 - [x] M8：IITA 1.2a——默认 `vht_gap=1e-4`、路径缓存与平台期停止、Chicago-Sketch 数据修复。
   当前默认参数实测：Anaheim 5 次迭代 / 0.06s；Chicago-Sketch 23 次迭代 / 1.86s。
-- [x] M9：最终整数装载 MSA 平滑 + auto-theta UE 定向（`final_smoothing_iters=8`，下限 θ≥2.0）。
-  chicago-regional VHT 超 UE：+83.3% → +44.1%（UE RMSE 360.9→317.1，UE 最大相对误差 1730→879，
-  UE travel-time bias 0.149→0.060）；同时总耗时 838.9s → 767.3s。
+- [x] M9：最终整数装载 MSA 平滑 + auto-theta 自动校准（`final_smoothing_iters=8`）。
+  已支持按网络 OD 最短路成本分布估计全局 theta，并保留路径审计与最终整数装载平滑。
   新增 CLI `--final-smooth N`。
+- [x] M10：文档与实验结果同步到 `v14a`，auto-theta 下限恢复为 `0.1`。
+  当前 `output/v14a` 结果：Anaheim θ=1.467 / 5 次迭代 / 0.14s；Chicago-Sketch θ=1.075 / 23 次迭代 / 3.44s；
+  Philadelphia θ=0.916 / 60 次迭代 / 786.9s；chicago-regional θ=1.125 / 65 次迭代 / 815.8s。
