@@ -28,7 +28,10 @@ endif()
 option(IITA_ENABLE_OPENMP "Enable OpenMP parallelism" ON)
 
 set(IITA_VERSION_STRING "ITA 1.4a")
-set(IITA_FILE_VERSION "0.1.0.0")
+set(IITA_FILE_VERSION "1.4.0.0")
+string(REPLACE "." "," IITA_RC_FILE_VERSION "${IITA_FILE_VERSION}")
+configure_file(resources/iita_version.rc.in
+               ${CMAKE_CURRENT_BINARY_DIR}/iita_version.rc @ONLY)
 
 add_library(iita_core
     src/network.cpp
@@ -63,7 +66,7 @@ set(IITA_MAIN_SOURCES
 )
 
 if (WIN32)
-    list(APPEND IITA_MAIN_SOURCES resources/iita_version.rc)
+    list(APPEND IITA_MAIN_SOURCES ${CMAKE_CURRENT_BINARY_DIR}/iita_version.rc)
 endif()
 
 add_executable(run_chicago_sketch ${IITA_MAIN_SOURCES})

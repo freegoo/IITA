@@ -142,3 +142,5 @@
 - [x] M10：文档与实验结果同步到 `v14a`，auto-theta 下限恢复为 `0.1`。
   当前 `output/v14a` 结果：Anaheim θ=1.467 / 5 次迭代 / 0.14s；Chicago-Sketch θ=1.075 / 23 次迭代 / 3.44s；
   Philadelphia θ=0.916 / 60 次迭代 / 786.9s；chicago-regional θ=1.125 / 65 次迭代 / 815.8s。
+- [ ] M11：端到端回归测试——固定 seed 的 Anaheim / Chicago-Sketch 输出文件内容校验
+  （`flows.csv` 列格式与数值范围、`metrics.json` 字段完整性、固定 seed 流量可重现）。

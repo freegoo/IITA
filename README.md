@@ -33,19 +33,30 @@ IITA/
 ## Build
 
 Requires CMake ≥ 3.16, a C++17 compiler, and optionally OpenMP.
-The default build type is Release (`-O3 -march=native`).
+
+Two build trees coexist (both use MinGW GCC via `msys64/mingw64`):
+
+| Directory        | Build Type | Purpose                                    |
+|------------------|------------|--------------------------------------------|
+| `build/`         | Debug      | Development / step-through debugging       |
+| `build-release/` | Release    | Benchmarking (`-O3 -march=native`)         |
 
 ```bash
-cmake -S . -B build
+# Debug
+cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Debug
 cmake --build build -j4
+
+# Release
+cmake -S . -B build-release -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
+cmake --build build-release -j4
 ```
 
-Outputs:
+Outputs (in whichever build directory):
 
-- `build/iita.exe` — main assignment executable
-- `build/integerize_only.exe`
-- `build/eval_only.exe`
-- `build/iita_tests.exe`
+- `iita.exe` — main assignment executable
+- `integerize_only.exe` — OD integerization tool
+- `eval_only.exe` — evaluation tool
+- `iita_tests.exe` — unit test suite
 
 ---
 

@@ -1,8 +1,8 @@
 #include <winver.h>
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,1,0,0
- PRODUCTVERSION 0,1,0,0
+ FILEVERSION @IITA_RC_FILE_VERSION@
+ PRODUCTVERSION @IITA_RC_FILE_VERSION@
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS VS_FF_DEBUG
@@ -18,12 +18,12 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "CompanyName", "IITA Project\0"
-            VALUE "FileDescription", "Integerized Iterative Traffic Assignment (ITA 0.1c)\0"
-            VALUE "FileVersion", "ITA 0.1c\0"
+            VALUE "FileDescription", "Integerized Iterative Traffic Assignment (@IITA_VERSION_STRING@)\0"
+            VALUE "FileVersion", "@IITA_VERSION_STRING@\0"
             VALUE "InternalName", "iita.exe\0"
             VALUE "OriginalFilename", "iita.exe\0"
             VALUE "ProductName", "iita\0"
-            VALUE "ProductVersion", "ITA 0.1c\0"
+            VALUE "ProductVersion", "@IITA_VERSION_STRING@\0"
         END
     END
     BLOCK "VarFileInfo"
